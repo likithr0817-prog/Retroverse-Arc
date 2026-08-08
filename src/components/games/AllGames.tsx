@@ -8,8 +8,52 @@ interface GameProps {
   isPaused: boolean;
 }
 
+// Spark Particle Class for Upgraded Graphics
+class NeonParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  alpha: number;
+  life: number;
+  maxLife: number;
+
+  constructor(x: number, y: number, color: string) {
+    this.x = x;
+    this.y = y;
+    this.vx = (Math.random() - 0.5) * 4;
+    this.vy = (Math.random() - 0.5) * 4;
+    this.size = Math.random() * 3 + 1;
+    this.color = color;
+    this.alpha = 1;
+    this.life = 0;
+    this.maxLife = Math.random() * 30 + 15;
+  }
+
+  update(dt: number) {
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    this.life += dt;
+    this.alpha = Math.max(0, 1 - this.life / this.maxLife);
+  }
+
+  draw(ctx: CanvasRenderingContext2D) {
+    ctx.save();
+    ctx.globalAlpha = this.alpha;
+    ctx.shadowBlur = 8;
+    ctx.shadowColor = this.color;
+    ctx.fillStyle = this.color;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
 // -------------------------------------------------------------
-// 1. SNAKE GAME
+// 1. SNAKE NEON
 // -------------------------------------------------------------
 export const SnakeGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -18,7 +62,9 @@ export const SnakeGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     snake: [{ x: 10, y: 10 }],
     food: { x: 5, y: 5 },
     dir: { x: 1, y: 0 },
-    score: 0
+    score: 0,
+    particles: [] as NeonParticle[],
+    accumulatedTime: 0
   });
 
   useEffect(() => {
@@ -27,7 +73,8 @@ export const SnakeGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let timer: any;
+    let animId: number;
+    let lastTime = performance.now();
     const gridCount = 20;
 
     const spawnFood = () => {
@@ -50,30 +97,54 @@ export const SnakeGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 
     window.addEventListener('keydown', handleKeyDown);
 
-    const update = () => {
-      if (isPaused) return;
+    const updateLoop = (timestamp: number) => {
+      const delta = timestamp - lastTime;
+      lastTime = timestamp;
 
-      const { snake, food, dir } = stateRef.current;
-      const head = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
+      // Normalize dt relative to 60fps
+      const dt = Math.min(3, delta / 16.666);
 
-      // Collision check
-      if (head.x < 0 || head.x >= gridCount || head.y < 0 || head.y >= gridCount ||
-          snake.some(s => s.x === head.x && s.y === head.y)) {
-        playHurt();
-        clearInterval(timer);
-        onGameOver(stateRef.current.score);
-        return;
-      }
+      if (!isPaused) {
+        const state = stateRef.current;
+        state.accumulatedTime += delta;
 
-      snake.unshift(head);
+        // Update particles at high FPS
+        state.particles.forEach(p => p.update(dt));
+        state.particles = state.particles.filter(p => p.alpha > 0);
 
-      // Eat food
-      if (head.x === food.x && head.y === food.y) {
-        stateRef.current.score += 10;
-        playSelect();
-        spawnFood();
-      } else {
-        snake.pop();
+        // Move snake on a fixed tick accumulator (100ms) for grid movement
+        if (state.accumulatedTime >= 100) {
+          state.accumulatedTime = 0;
+          const { snake, food, dir } = state;
+          const head = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
+
+          // Collision check
+          if (head.x < 0 || head.x >= gridCount || head.y < 0 || head.y >= gridCount ||
+              snake.some(s => s.x === head.x && s.y === head.y)) {
+            playHurt();
+            onGameOver(state.score);
+            return;
+          }
+
+          snake.unshift(head);
+
+          // Eat food
+          if (head.x === food.x && head.y === food.y) {
+            state.score += 10;
+            playSelect();
+            spawnFood();
+            
+            // Spawn neon particles at eat position
+            const size = canvas.width / gridCount;
+            const px = (food.x + 0.5) * size;
+            const py = (food.y + 0.5) * size;
+            for (let i = 0; i < 15; i++) {
+              state.particles.push(new NeonParticle(px, py, '#ff007f'));
+            }
+          } else {
+            snake.pop();
+          }
+        }
       }
 
       // Draw
@@ -81,7 +152,7 @@ export const SnakeGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       // Grid helper lines
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.02)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.015)';
       ctx.lineWidth = 1;
       for (let i = 0; i <= gridCount; i++) {
         const pos = (canvas.width / gridCount) * i;
@@ -90,31 +161,60 @@ export const SnakeGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
       }
 
       const size = canvas.width / gridCount;
+      const { snake, food, particles } = stateRef.current;
 
-      // Draw Food
+      // Draw Food (Pulsing Glow)
       ctx.save();
-      ctx.shadowBlur = 15;
+      const pulse = Math.sin(timestamp * 0.007) * 2;
+      ctx.shadowBlur = 15 + pulse;
       ctx.shadowColor = '#ff007f';
       ctx.fillStyle = '#ff007f';
       ctx.beginPath();
-      ctx.arc((food.x + 0.5) * size, (food.y + 0.5) * size, size / 2.3, 0, Math.PI * 2);
+      ctx.arc((food.x + 0.5) * size, (food.y + 0.5) * size, (size / 2.3) + (pulse * 0.2), 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
 
-      // Draw Snake
+      // Draw Particles
+      particles.forEach(p => p.draw(ctx));
+
+      // Draw Snake with gradients and head details
       snake.forEach((part, i) => {
         ctx.save();
-        ctx.shadowBlur = i === 0 ? 15 : 5;
+        ctx.shadowBlur = i === 0 ? 18 : 6;
         ctx.shadowColor = '#00f0ff';
-        ctx.fillStyle = i === 0 ? '#00f0ff' : 'rgba(0, 240, 255, 0.7)';
-        ctx.fillRect(part.x * size + 1, part.y * size + 1, size - 2, size - 2);
+        
+        // Rounded segment design
+        const r = size / 2.5;
+        const x = part.x * size;
+        const y = part.y * size;
+        
+        ctx.fillStyle = i === 0 ? '#00f0ff' : `rgba(0, 240, 255, ${Math.max(0.3, 1 - i * 0.04)})`;
+        ctx.beginPath();
+        ctx.roundRect(x + 1, y + 1, size - 2, size - 2, r);
+        ctx.fill();
+
+        // Draw head eyes to look high-quality
+        if (i === 0) {
+          ctx.fillStyle = '#09090b';
+          const { dir } = stateRef.current;
+          let ex1 = x + size/3, ey1 = y + size/3;
+          let ex2 = x + 2*size/3, ey2 = y + size/3;
+          if (dir.x !== 0) {
+            ex1 = x + size/2; ex2 = x + size/2;
+            ey1 = y + size/3; ey2 = y + 2*size/3;
+          }
+          ctx.beginPath(); ctx.arc(ex1, ey1, 2, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(ex2, ey2, 2, 0, Math.PI * 2); ctx.fill();
+        }
         ctx.restore();
       });
+
+      animId = requestAnimationFrame(updateLoop);
     };
 
-    timer = setInterval(update, 100);
+    animId = requestAnimationFrame(updateLoop);
     return () => {
-      clearInterval(timer);
+      cancelAnimationFrame(animId);
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isPaused, onGameOver, playSelect, playHurt]);
@@ -133,7 +233,9 @@ export const FlappyGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     velocity: 0,
     pipes: [] as Array<{ x: number; top: number; bottom: number }>,
     score: 0,
-    frame: 0
+    frame: 0,
+    particles: [] as NeonParticle[],
+    accumulatedTime: 0
   });
 
   useEffect(() => {
@@ -143,93 +245,122 @@ export const FlappyGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     if (!ctx) return;
 
     let animId: number;
+    let lastTime = performance.now();
 
     const handleJump = () => {
       if (isPaused) return;
       stateRef.current.velocity = -6.5;
       playLaser();
+
+      // Thrust particles
+      const state = stateRef.current;
+      for (let i = 0; i < 8; i++) {
+        state.particles.push(new NeonParticle(90, state.probeY, '#ffd700'));
+      }
     };
 
-    window.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'ArrowUp') handleJump(); });
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === ' ' || e.key === 'ArrowUp') handleJump();
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
     canvas.addEventListener('mousedown', handleJump);
 
-    const update = () => {
-      if (isPaused) {
-        animId = requestAnimationFrame(update);
-        return;
-      }
+    const updateLoop = (timestamp: number) => {
+      const delta = timestamp - lastTime;
+      lastTime = timestamp;
+      const dt = Math.min(3, delta / 16.666);
 
-      const state = stateRef.current;
-      state.frame++;
+      if (!isPaused) {
+        const state = stateRef.current;
+        state.frame += dt;
 
-      // Physics
-      state.velocity += 0.35; // Gravity
-      state.probeY += state.velocity;
+        // Physics
+        state.velocity += 0.35 * dt; // Gravity
+        state.probeY += state.velocity * dt;
 
-      // Spawn pipes
-      if (state.frame % 90 === 0) {
-        const gap = 120;
-        const minHeight = 40;
-        const maxHeight = canvas.height - gap - minHeight;
-        const topHeight = Math.floor(Math.random() * (maxHeight - minHeight)) + minHeight;
-        state.pipes.push({
-          x: canvas.width,
-          top: topHeight,
-          bottom: canvas.height - topHeight - gap
-        });
-      }
+        // Particles
+        state.particles.forEach(p => p.update(dt));
+        state.particles = state.particles.filter(p => p.alpha > 0);
 
-      // Move pipes
-      state.pipes.forEach(p => p.x -= 2.5);
-
-      // Score
-      state.pipes.forEach(p => {
-        if (p.x === 97.5) { // Crossed probe X (probe is at X=100)
-          state.score++;
+        // Spawn pipes
+        state.accumulatedTime += delta;
+        if (state.accumulatedTime >= 1500) {
+          state.accumulatedTime = 0;
+          const gap = 120;
+          const minHeight = 40;
+          const maxHeight = canvas.height - gap - minHeight;
+          const topHeight = Math.floor(Math.random() * (maxHeight - minHeight)) + minHeight;
+          state.pipes.push({
+            x: canvas.width,
+            top: topHeight,
+            bottom: canvas.height - topHeight - gap
+          });
         }
-      });
 
-      // Collision checks
-      if (state.probeY < 0 || state.probeY > canvas.height) {
-        playHurt();
-        onGameOver(state.score);
-        return;
+        // Move pipes
+        state.pipes.forEach(p => p.x -= 2.5 * dt);
+
+        // Score check (probe is at X=100)
+        state.pipes.forEach(p => {
+          if (p.x < 100 && p.x + 2.5 * dt >= 100) {
+            state.score++;
+          }
+        });
+
+        // Collision checks
+        if (state.probeY < 0 || state.probeY > canvas.height) {
+          playHurt();
+          onGameOver(state.score);
+          return;
+        }
+
+        const hit = state.pipes.some(p => {
+          const pipeWidth = 50;
+          const probeRadius = 12;
+          const inX = 100 + probeRadius > p.x && 100 - probeRadius < p.x + pipeWidth;
+          const hitTop = state.probeY - probeRadius < p.top;
+          const hitBottom = state.probeY + probeRadius > canvas.height - p.bottom;
+          return inX && (hitTop || hitBottom);
+        });
+
+        if (hit) {
+          playHurt();
+          onGameOver(state.score);
+          return;
+        }
+
+        // Filter offscreen pipes
+        state.pipes = state.pipes.filter(p => p.x > -60);
       }
-
-      const hit = state.pipes.some(p => {
-        const pipeWidth = 50;
-        const probeRadius = 12;
-        const inX = 100 + probeRadius > p.x && 100 - probeRadius < p.x + pipeWidth;
-        const hitTop = state.probeY - probeRadius < p.top;
-        const hitBottom = state.probeY + probeRadius > canvas.height - p.bottom;
-        return inX && (hitTop || hitBottom);
-      });
-
-      if (hit) {
-        playHurt();
-        onGameOver(state.score);
-        return;
-      }
-
-      // Filter offscreen pipes
-      state.pipes = state.pipes.filter(p => p.x > -60);
 
       // Render
       ctx.fillStyle = '#09090b';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // Draw pipes
+      const state = stateRef.current;
+
+      // Draw pipes (Neon outlines)
       state.pipes.forEach(p => {
         ctx.save();
         ctx.shadowBlur = 10;
         ctx.shadowColor = '#ff007f';
-        ctx.fillStyle = '#ff007f';
+        ctx.strokeStyle = '#ff007f';
+        ctx.lineWidth = 3;
+        ctx.fillStyle = 'rgba(255, 0, 127, 0.1)';
+        
         ctx.fillRect(p.x, 0, 50, p.top);
+        ctx.strokeRect(p.x, 0, 50, p.top);
+
         ctx.fillRect(p.x, canvas.height - p.bottom, 50, p.bottom);
+        ctx.strokeRect(p.x, canvas.height - p.bottom, 50, p.bottom);
         ctx.restore();
       });
 
-      // Draw Cyber Probe
+      // Draw Particles
+      state.particles.forEach(p => p.draw(ctx));
+
+      // Draw Cyber Probe (Glowing sphere with fire nozzle)
       ctx.save();
       ctx.shadowBlur = 15;
       ctx.shadowColor = '#00f0ff';
@@ -237,15 +368,23 @@ export const FlappyGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
       ctx.beginPath();
       ctx.arc(100, state.probeY, 12, 0, Math.PI * 2);
       ctx.fill();
+
+      // Nozzle tail flame
+      ctx.fillStyle = '#ff8c00';
+      ctx.beginPath();
+      ctx.moveTo(88, state.probeY - 4);
+      ctx.lineTo(76 + Math.sin(timestamp * 0.02) * 5, state.probeY);
+      ctx.lineTo(88, state.probeY + 4);
+      ctx.fill();
       ctx.restore();
 
-      animId = requestAnimationFrame(update);
+      animId = requestAnimationFrame(updateLoop);
     };
 
-    update();
+    animId = requestAnimationFrame(updateLoop);
     return () => {
       cancelAnimationFrame(animId);
-      window.removeEventListener('keydown', handleJump);
+      window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isPaused, onGameOver, playLaser, playHurt]);
 
@@ -253,19 +392,8 @@ export const FlappyGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 };
 
 // -------------------------------------------------------------
-// 3. TETRIS
+// 3. NEON BLOCKS (TETRIS)
 // -------------------------------------------------------------
-const SHAPES = [
-  [[1, 1, 1, 1]], // I
-  [[1, 1, 1], [0, 1, 0]], // T
-  [[1, 1, 1], [1, 0, 0]], // L
-  [[1, 1, 1], [0, 0, 1]], // J
-  [[1, 1], [1, 1]], // O
-  [[1, 1, 0], [0, 1, 1]], // Z
-  [[0, 1, 1], [1, 1, 0]]  // S
-];
-const SHAPE_COLORS = ['#00f0ff', '#ff007f', '#9d4edd', '#ffd700', '#39ff14', '#ff8c00', '#ff0055'];
-
 export const TetrisGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const { playSelect, playExplosion, playHurt } = useSound();
@@ -276,7 +404,9 @@ export const TetrisGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     currentPiece: SHAPES[0],
     pieceColor: SHAPE_COLORS[0],
     x: 3,
-    y: 0
+    y: 0,
+    dropCounter: 0,
+    particles: [] as NeonParticle[]
   });
 
   useEffect(() => {
@@ -285,7 +415,8 @@ export const TetrisGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let timer: any;
+    let animId: number;
+    let lastTime = performance.now();
 
     const checkCollision = (bx: number, by: number, piece: number[][]) => {
       const state = stateRef.current;
@@ -318,8 +449,19 @@ export const TetrisGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     const clearLines = () => {
       const state = stateRef.current;
       let linesCleared = 0;
+      const blockSize = canvas.width / 10;
+      
       for (let r = 20 - 1; r >= 0; r--) {
         if (state.board[r].every(val => val !== 0)) {
+          // Spawn particle explosion across the row
+          for (let c = 0; c < 10; c++) {
+            const px = (c + 0.5) * blockSize;
+            const py = (r + 0.5) * blockSize;
+            for (let k = 0; k < 6; k++) {
+              state.particles.push(new NeonParticle(px, py, state.board[r][c] as string));
+            }
+          }
+
           state.board.splice(r, 1);
           state.board.unshift(Array(10).fill(0));
           linesCleared++;
@@ -342,7 +484,6 @@ export const TetrisGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 
       if (checkCollision(state.x, state.y, state.currentPiece)) {
         playHurt();
-        clearInterval(timer);
         onGameOver(state.score);
       }
     };
@@ -370,15 +511,30 @@ export const TetrisGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 
     window.addEventListener('keydown', handleKeyDown);
 
-    const step = () => {
-      if (isPaused) return;
-      const state = stateRef.current;
-      if (!checkCollision(state.x, state.y + 1, state.currentPiece)) {
-        state.y++;
-      } else {
-        mergePiece();
-        clearLines();
-        spawnNewPiece();
+    const updateLoop = (timestamp: number) => {
+      const delta = timestamp - lastTime;
+      lastTime = timestamp;
+      const dt = Math.min(3, delta / 16.666);
+
+      if (!isPaused) {
+        const state = stateRef.current;
+        state.dropCounter += delta;
+
+        // Particles
+        state.particles.forEach(p => p.update(dt));
+        state.particles = state.particles.filter(p => p.alpha > 0);
+
+        // Fixed rate game loop drop
+        if (state.dropCounter >= 500) {
+          state.dropCounter = 0;
+          if (!checkCollision(state.x, state.y + 1, state.currentPiece)) {
+            state.y++;
+          } else {
+            mergePiece();
+            clearLines();
+            spawnNewPiece();
+          }
+        }
       }
 
       // Draw
@@ -386,33 +542,57 @@ export const TetrisGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       const size = canvas.width / 10;
+      const state = stateRef.current;
+
+      // Draw Grid
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.02)';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 10; i++) {
+        ctx.beginPath(); ctx.moveTo(i * size, 0); ctx.lineTo(i * size, canvas.height); ctx.stroke();
+      }
+      for (let j = 0; j <= 20; j++) {
+        ctx.beginPath(); ctx.moveTo(0, j * size); ctx.lineTo(canvas.width, j * size); ctx.stroke();
+      }
 
       // Draw Board
       for (let r = 0; r < 20; r++) {
         for (let c = 0; c < 10; c++) {
           if (state.board[r][c]) {
+            ctx.save();
             ctx.fillStyle = state.board[r][c] as string;
-            ctx.fillRect(c * size + 1, r * size + 1, size - 2, size - 2);
+            ctx.shadowBlur = 8;
+            ctx.shadowColor = state.board[r][c] as string;
+            ctx.fillRect(c * size + 1.5, r * size + 1.5, size - 3, size - 3);
+            ctx.restore();
           }
         }
       }
 
       // Draw Current Piece
+      ctx.save();
       ctx.fillStyle = state.pieceColor;
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = state.pieceColor;
       state.currentPiece.forEach((row, r) => {
         row.forEach((val, c) => {
           if (val) {
-            ctx.fillRect((state.x + c) * size + 1, (state.y + r) * size + 1, size - 2, size - 2);
+            ctx.fillRect((state.x + c) * size + 1.5, (state.y + r) * size + 1.5, size - 3, size - 3);
           }
         });
       });
+      ctx.restore();
+
+      // Draw Particles
+      state.particles.forEach(p => p.draw(ctx));
+
+      animId = requestAnimationFrame(updateLoop);
     };
 
     spawnNewPiece();
-    timer = setInterval(step, 500);
+    animId = requestAnimationFrame(updateLoop);
 
     return () => {
-      clearInterval(timer);
+      cancelAnimationFrame(animId);
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isPaused, onGameOver, playSelect, playExplosion, playHurt]);
@@ -428,12 +608,15 @@ export const PacmanGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const { playSelect, playHurt } = useSound();
   const stateRef = useRef({
     px: 1, py: 1,
+    dir: { x: 0, y: 0 },
     ghosts: [
       { x: 8, y: 8, color: '#ff007f', vx: 1, vy: 0 },
       { x: 8, y: 1, color: '#00f0ff', vx: 0, vy: 1 }
     ],
     score: 0,
-    dots: Array(10).fill(null).map(() => Array(10).fill(true))
+    dots: Array(10).fill(null).map(() => Array(10).fill(true)),
+    accumulatedTime: 0,
+    frame: 0
   });
 
   const maze = [
@@ -455,116 +638,174 @@ export const PacmanGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let timer: any;
+    let animId: number;
+    let lastTime = performance.now();
     const size = canvas.width / 10;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (isPaused) return;
-      const state = stateRef.current;
-      let nx = state.px;
-      let ny = state.py;
-      if (e.key === 'ArrowUp') ny--;
-      else if (e.key === 'ArrowDown') ny++;
-      else if (e.key === 'ArrowLeft') nx--;
-      else if (e.key === 'ArrowRight') nx++;
-
-      if (maze[ny] && maze[ny][nx] === 0) {
-        state.px = nx;
-        state.py = ny;
-        if (state.dots[ny][nx]) {
-          state.dots[ny][nx] = false;
-          state.score += 10;
-          playSelect();
-        }
+      switch (e.key) {
+        case 'ArrowUp': stateRef.current.dir = { x: 0, y: -1 }; break;
+        case 'ArrowDown': stateRef.current.dir = { x: 0, y: 1 }; break;
+        case 'ArrowLeft': stateRef.current.dir = { x: -1, y: 0 }; break;
+        case 'ArrowRight': stateRef.current.dir = { x: 1, y: 0 }; break;
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
 
-    const step = () => {
-      if (isPaused) return;
-      const state = stateRef.current;
+    const updateLoop = (timestamp: number) => {
+      const delta = timestamp - lastTime;
+      lastTime = timestamp;
+      const dt = Math.min(3, delta / 16.666);
 
-      // Move Ghosts
-      state.ghosts.forEach(g => {
-        let nx = g.x + g.vx;
-        let ny = g.y + g.vy;
-        if (maze[ny] && maze[ny][nx] === 0) {
-          g.x = nx;
-          g.y = ny;
-        } else {
-          // Choose random new direction
-          const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
-          const valid = dirs.filter(d => maze[g.y + d.y] && maze[g.y + d.y][g.x + d.x] === 0);
-          if (valid.length > 0) {
-            const selected = valid[Math.floor(Math.random() * valid.length)];
-            g.vx = selected.x;
-            g.vy = selected.y;
+      if (!isPaused) {
+        const state = stateRef.current;
+        state.frame += dt;
+        state.accumulatedTime += delta;
+
+        // Game ticks at 250ms interval for grid movement
+        if (state.accumulatedTime >= 220) {
+          state.accumulatedTime = 0;
+          
+          let nx = state.px + state.dir.x;
+          let ny = state.py + state.dir.y;
+          
+          if (maze[ny] && maze[ny][nx] === 0) {
+            state.px = nx;
+            state.py = ny;
+            if (state.dots[ny][nx]) {
+              state.dots[ny][nx] = false;
+              state.score += 10;
+              playSelect();
+            }
+          }
+
+          // Move Ghosts
+          state.ghosts.forEach(g => {
+            let gnx = g.x + g.vx;
+            let gny = g.y + g.vy;
+            if (maze[gny] && maze[gny][gnx] === 0) {
+              g.x = gnx;
+              g.y = gny;
+            } else {
+              const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+              const valid = dirs.filter(d => maze[g.y + d.y] && maze[g.y + d.y][g.x + d.x] === 0);
+              if (valid.length > 0) {
+                const selected = valid[Math.floor(Math.random() * valid.length)];
+                g.vx = selected.x;
+                g.vy = selected.y;
+              }
+            }
+
+            // Collision Check
+            if (g.x === state.px && g.y === state.py) {
+              playHurt();
+              onGameOver(state.score);
+            }
+          });
+
+          // Check win
+          let remainingDots = 0;
+          for (let r = 0; r < 10; r++) {
+            for (let c = 0; c < 10; c++) {
+              if (maze[r][c] === 0 && state.dots[r][c]) remainingDots++;
+            }
+          }
+
+          if (remainingDots === 0) {
+            onGameOver(state.score + 500);
+            return;
           }
         }
-
-        // Collision Check
-        if (g.x === state.px && g.y === state.py) {
-          playHurt();
-          clearInterval(timer);
-          onGameOver(state.score);
-        }
-      });
-
-      // Win Condition check
-      let remainingDots = 0;
-      for (let r = 0; r < 10; r++) {
-        for (let c = 0; c < 10; c++) {
-          if (maze[r][c] === 0 && state.dots[r][c]) remainingDots++;
-        }
       }
 
-      if (remainingDots === 0) {
-        clearInterval(timer);
-        onGameOver(state.score + 500); // Win bonus!
-        return;
-      }
-
-      // Render
+      // Draw
       ctx.fillStyle = '#09090b';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+      const state = stateRef.current;
+
+      // Draw Maze & pulsing dots
       for (let r = 0; r < 10; r++) {
         for (let c = 0; c < 10; c++) {
           if (maze[r][c] === 1) {
-            ctx.fillStyle = '#1e1e24';
+            ctx.fillStyle = '#111827';
+            ctx.strokeStyle = 'rgba(0, 240, 255, 0.15)';
+            ctx.lineWidth = 1;
             ctx.fillRect(c * size, r * size, size, size);
+            ctx.strokeRect(c * size, r * size, size, size);
           } else if (state.dots[r][c]) {
+            ctx.save();
+            const pulse = Math.sin(timestamp * 0.01 + r + c) * 1.5;
             ctx.fillStyle = '#ffd700';
+            ctx.shadowBlur = 6;
+            ctx.shadowColor = '#ffd700';
             ctx.beginPath();
-            ctx.arc((c + 0.5) * size, (r + 0.5) * size, 3, 0, Math.PI * 2);
+            ctx.arc((c + 0.5) * size, (r + 0.5) * size, 3.5 + pulse * 0.3, 0, Math.PI * 2);
             ctx.fill();
+            ctx.restore();
           }
         }
       }
 
-      // Draw Pac-man
+      // Draw Pacman (Mouth Animation)
+      ctx.save();
       ctx.fillStyle = '#00f0ff';
+      ctx.shadowBlur = 12;
+      ctx.shadowColor = '#00f0ff';
+      
+      const pxAngle = state.dir.x === 1 ? 0 : state.dir.x === -1 ? Math.PI : state.dir.y === 1 ? Math.PI/2 : 3*Math.PI/2;
+      const mouthOpen = Math.abs(Math.sin(state.frame * 0.15)) * 0.2;
+
       ctx.beginPath();
-      ctx.arc((state.px + 0.5) * size, (state.py + 0.5) * size, size / 2.5, 0.2 * Math.PI, 1.8 * Math.PI);
+      ctx.arc(
+        (state.px + 0.5) * size, 
+        (state.py + 0.5) * size, 
+        size / 2.4, 
+        (pxAngle + mouthOpen) * Math.PI, 
+        (pxAngle + 2 - mouthOpen) * Math.PI
+      );
       ctx.lineTo((state.px + 0.5) * size, (state.py + 0.5) * size);
       ctx.fill();
+      ctx.restore();
 
-      // Draw Ghosts
+      // Draw Ghosts with shifting eyes
       state.ghosts.forEach(g => {
+        ctx.save();
         ctx.fillStyle = g.color;
+        ctx.shadowBlur = 10;
+        ctx.shadowColor = g.color;
         ctx.beginPath();
-        ctx.arc((g.x + 0.5) * size, (g.y + 0.4) * size, size / 2.6, Math.PI, 0);
-        ctx.lineTo((g.x + 0.5 + size / 2.6) * size, (g.y + 0.8) * size);
-        ctx.lineTo((g.x + 0.5 - size / 2.6) * size, (g.y + 0.8) * size);
+        const gx = (g.x + 0.5) * size;
+        const gy = (g.y + 0.5) * size;
+        ctx.arc(gx, gy - 2, size / 2.6, Math.PI, 0);
+        ctx.lineTo(gx + size / 2.6, gy + size / 2.6);
+        ctx.lineTo(gx - size / 2.6, gy + size / 2.6);
+        ctx.closePath();
         ctx.fill();
+
+        // Shifting eyes
+        ctx.fillStyle = '#ffffff';
+        const eyeX1 = gx - 4 + g.vx * 2;
+        const eyeX2 = gx + 4 + g.vx * 2;
+        const eyeY = gy - 3 + g.vy * 2;
+        ctx.beginPath(); ctx.arc(eyeX1, eyeY, 2.5, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(eyeX2, eyeY, 2.5, 0, Math.PI * 2); ctx.fill();
+
+        ctx.fillStyle = '#000000';
+        ctx.beginPath(); ctx.arc(eyeX1 + g.vx, eyeY + g.vy, 1, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(eyeX2 + g.vx, eyeY + g.vy, 1, 0, Math.PI * 2); ctx.fill();
+
+        ctx.restore();
       });
+
+      animId = requestAnimationFrame(updateLoop);
     };
 
-    timer = setInterval(step, 250);
-
+    animId = requestAnimationFrame(updateLoop);
     return () => {
-      clearInterval(timer);
+      cancelAnimationFrame(animId);
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isPaused, onGameOver, playSelect, playHurt]);
@@ -573,7 +814,7 @@ export const PacmanGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 };
 
 // -------------------------------------------------------------
-// 5. SPACE INVADERS
+// 5. SPACE INVADERS (PIXEL GRID DEFENDERS)
 // -------------------------------------------------------------
 export const SpaceInvadersGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -584,7 +825,8 @@ export const SpaceInvadersGame: React.FC<GameProps> = ({ onGameOver, isPaused })
     invaders: [] as Array<{ x: number; y: number; id: number }>,
     direction: 1,
     score: 0,
-    gameOver: false
+    gameOver: false,
+    particles: [] as NeonParticle[]
   });
 
   useEffect(() => {
@@ -594,6 +836,7 @@ export const SpaceInvadersGame: React.FC<GameProps> = ({ onGameOver, isPaused })
     if (!ctx) return;
 
     let animId: number;
+    let lastTime = performance.now();
 
     // Build Invaders
     for (let r = 0; r < 3; r++) {
@@ -620,67 +863,90 @@ export const SpaceInvadersGame: React.FC<GameProps> = ({ onGameOver, isPaused })
 
     window.addEventListener('keydown', handleKeyDown);
 
-    const update = () => {
-      if (isPaused) {
-        animId = requestAnimationFrame(update);
-        return;
-      }
+    const updateLoop = (timestamp: number) => {
+      const delta = timestamp - lastTime;
+      lastTime = timestamp;
+      const dt = Math.min(3, delta / 16.666);
 
-      const state = stateRef.current;
+      if (!isPaused) {
+        const state = stateRef.current;
 
-      // Update Lasers
-      state.lasers.forEach(l => l.y -= 5);
-      state.lasers = state.lasers.filter(l => l.y > 0);
+        // Update particles
+        state.particles.forEach(p => p.update(dt));
+        state.particles = state.particles.filter(p => p.alpha > 0);
 
-      // Move Invaders
-      let edge = false;
-      state.invaders.forEach(inv => {
-        inv.x += state.direction * 1.2;
-        if (inv.x < 15 || inv.x > canvas.width - 25) edge = true;
-      });
+        // Update Lasers position
+        state.lasers.forEach(l => l.y -= 5 * dt);
+        state.lasers = state.lasers.filter(l => l.y > 0);
 
-      if (edge) {
-        state.direction *= -1;
+        // Move Invaders
+        let edge = false;
         state.invaders.forEach(inv => {
-          inv.y += 12;
-          if (inv.y > canvas.height - 70) {
-            state.gameOver = true;
-          }
+          inv.x += state.direction * 1.2 * dt;
+          if (inv.x < 15 || inv.x > canvas.width - 25) edge = true;
         });
-      }
 
-      // Check Lasers Collision
-      state.lasers.forEach((l, lIdx) => {
-        state.invaders.forEach((inv, iIdx) => {
-          if (l.x > inv.x - 10 && l.x < inv.x + 20 && l.y > inv.y - 10 && l.y < inv.y + 15) {
-            state.invaders.splice(iIdx, 1);
-            state.lasers.splice(lIdx, 1);
-            state.score += 20;
-            playExplosion();
-          }
+        if (edge) {
+          state.direction *= -1;
+          state.invaders.forEach(inv => {
+            inv.y += 12;
+            if (inv.y > canvas.height - 70) {
+              state.gameOver = true;
+            }
+          });
+        }
+
+        // Check Lasers Collision
+        state.lasers.forEach((l, lIdx) => {
+          state.invaders.forEach((inv, iIdx) => {
+            if (l.x > inv.x - 10 && l.x < inv.x + 20 && l.y > inv.y - 10 && l.y < inv.y + 15) {
+              
+              // Spawn explosion sparks
+              for (let k = 0; k < 8; k++) {
+                state.particles.push(new NeonParticle(inv.x + 10, inv.y + 8, '#9d4edd'));
+              }
+
+              state.invaders.splice(iIdx, 1);
+              state.lasers.splice(lIdx, 1);
+              state.score += 20;
+              playExplosion();
+            }
+          });
         });
-      });
 
-      if (state.gameOver || state.invaders.length === 0) {
-        playHurt();
-        onGameOver(state.score);
-        return;
+        if (state.gameOver || state.invaders.length === 0) {
+          playHurt();
+          onGameOver(state.score);
+          return;
+        }
       }
 
       // Render
       ctx.fillStyle = '#09090b';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // Draw Invaders
+      const state = stateRef.current;
+
+      // Draw Invaders (Weaving scale animation)
+      ctx.save();
       ctx.fillStyle = '#9d4edd';
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = '#9d4edd';
       state.invaders.forEach(inv => {
-        ctx.fillRect(inv.x, inv.y, 22, 16);
+        // Alien wiggle scale
+        const wiggle = Math.sin(timestamp * 0.01 + inv.id) * 1.5;
+        ctx.fillRect(inv.x - wiggle/2, inv.y, 22 + wiggle, 16);
       });
+      ctx.restore();
 
       // Draw Player
+      ctx.save();
       ctx.fillStyle = '#00f0ff';
+      ctx.shadowBlur = 12;
+      ctx.shadowColor = '#00f0ff';
       ctx.fillRect(state.playerX - 15, canvas.height - 30, 30, 15);
       ctx.fillRect(state.playerX - 4, canvas.height - 38, 8, 8);
+      ctx.restore();
 
       // Draw Lasers
       ctx.fillStyle = '#ff007f';
@@ -688,10 +954,13 @@ export const SpaceInvadersGame: React.FC<GameProps> = ({ onGameOver, isPaused })
         ctx.fillRect(l.x - 1, l.y, 2, 8);
       });
 
-      animId = requestAnimationFrame(update);
+      // Draw Particles
+      state.particles.forEach(p => p.draw(ctx));
+
+      animId = requestAnimationFrame(updateLoop);
     };
 
-    update();
+    animId = requestAnimationFrame(updateLoop);
     return () => {
       cancelAnimationFrame(animId);
       window.removeEventListener('keydown', handleKeyDown);
@@ -702,16 +971,18 @@ export const SpaceInvadersGame: React.FC<GameProps> = ({ onGameOver, isPaused })
 };
 
 // -------------------------------------------------------------
-// 6. BREAKOUT
+// 6. BREAKOUT (WALL SHATTERER)
 // -------------------------------------------------------------
 export const BreakoutGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const { playSelect, playExplosion, playHurt } = useSound();
   const stateRef = useRef({
     px: 160,
-    ball: { x: 200, y: 300, vx: 3, vy: -3 },
+    ball: { x: 200, y: 300, vx: 3.2, vy: -3.2 },
+    ballTrail: [] as Array<{ x: number; y: number }>,
     bricks: [] as Array<{ x: number; y: number; hit: boolean }>,
-    score: 0
+    score: 0,
+    particles: [] as NeonParticle[]
   });
 
   useEffect(() => {
@@ -721,6 +992,7 @@ export const BreakoutGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     if (!ctx) return;
 
     let animId: number;
+    let lastTime = performance.now();
 
     // Create Bricks
     for (let r = 0; r < 4; r++) {
@@ -738,85 +1010,127 @@ export const BreakoutGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 
     canvas.addEventListener('mousemove', handleMouseMove);
 
-    const update = () => {
-      if (isPaused) {
-        animId = requestAnimationFrame(update);
-        return;
-      }
+    const updateLoop = (timestamp: number) => {
+      const delta = timestamp - lastTime;
+      lastTime = timestamp;
+      const dt = Math.min(3, delta / 16.666);
 
-      const state = stateRef.current;
+      if (!isPaused) {
+        const state = stateRef.current;
 
-      // Move Ball
-      state.ball.x += state.ball.vx;
-      state.ball.y += state.ball.vy;
+        // Update particles
+        state.particles.forEach(p => p.update(dt));
+        state.particles = state.particles.filter(p => p.alpha > 0);
 
-      // Wall bounces
-      if (state.ball.x < 5 || state.ball.x > canvas.width - 5) {
-        state.ball.vx *= -1;
-        playSelect();
-      }
-      if (state.ball.y < 5) {
-        state.ball.vy *= -1;
-        playSelect();
-      }
+        // Store Ball Trail
+        state.ballTrail.push({ x: state.ball.x, y: state.ball.y });
+        if (state.ballTrail.length > 5) state.ballTrail.shift();
 
-      // Paddle Collision
-      if (state.ball.y >= canvas.height - 35 && state.ball.y <= canvas.height - 25 &&
-          state.ball.x >= state.px && state.ball.x <= state.px + 70) {
-        state.ball.vy *= -1;
-        state.ball.y = canvas.height - 36;
-        playSelect();
-      }
+        // Move Ball
+        state.ball.x += state.ball.vx * dt;
+        state.ball.y += state.ball.vy * dt;
 
-      // Brick Collisions
-      state.bricks.forEach(b => {
-        if (!b.hit && state.ball.x > b.x && state.ball.x < b.x + 44 && state.ball.y > b.y && state.ball.y < b.y + 16) {
-          b.hit = true;
-          state.ball.vy *= -1;
-          state.score += 25;
-          playExplosion();
+        // Wall bounces
+        if (state.ball.x < 5 || state.ball.x > canvas.width - 5) {
+          state.ball.vx *= -1;
+          playSelect();
         }
-      });
+        if (state.ball.y < 5) {
+          state.ball.vy *= -1;
+          playSelect();
+        }
 
-      // Death check
-      if (state.ball.y > canvas.height) {
-        playHurt();
-        onGameOver(state.score);
-        return;
-      }
+        // Paddle Collision
+        if (state.ball.y >= canvas.height - 35 && state.ball.y <= canvas.height - 25 &&
+            state.ball.x >= state.px && state.ball.x <= state.px + 70) {
+          state.ball.vy *= -1;
+          state.ball.y = canvas.height - 36;
+          playSelect();
+        }
 
-      // Win Check
-      if (state.bricks.every(b => b.hit)) {
-        onGameOver(state.score + 1000);
-        return;
+        // Brick Collisions
+        state.bricks.forEach(b => {
+          if (!b.hit && state.ball.x > b.x && state.ball.x < b.x + 44 && state.ball.y > b.y && state.ball.y < b.y + 16) {
+            b.hit = true;
+            state.ball.vy *= -1;
+            state.score += 25;
+            playExplosion();
+
+            // Spawn sparks
+            for (let i = 0; i < 8; i++) {
+              state.particles.push(new NeonParticle(state.ball.x, state.ball.y, '#ff8c00'));
+            }
+          }
+        });
+
+        // Death check
+        if (state.ball.y > canvas.height) {
+          playHurt();
+          onGameOver(state.score);
+          return;
+        }
+
+        // Win Check
+        if (state.bricks.every(b => b.hit)) {
+          onGameOver(state.score + 1000);
+          return;
+        }
       }
 
       // Draw
       ctx.fillStyle = '#09090b';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // Bricks
+      const state = stateRef.current;
+
+      // Draw Bricks
       state.bricks.forEach(b => {
         if (!b.hit) {
+          ctx.save();
           ctx.fillStyle = '#ff8c00';
-          ctx.fillRect(b.x, b.y, 44, 16);
+          ctx.shadowBlur = 8;
+          ctx.shadowColor = '#ff8c00';
+          ctx.fillRect(b.x + 1, b.y + 1, 42, 14);
+          ctx.restore();
         }
       });
 
-      // Paddle
+      // Draw Paddle
+      ctx.save();
       ctx.fillStyle = '#00f0ff';
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = '#00f0ff';
       ctx.fillRect(state.px, canvas.height - 25, 70, 10);
+      ctx.restore();
 
-      // Ball
+      // Draw Ball Trail
+      state.ballTrail.forEach((pos, i) => {
+        ctx.save();
+        ctx.globalAlpha = (i + 1) / state.ballTrail.length * 0.4;
+        ctx.fillStyle = '#ff007f';
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      });
+
+      // Draw Ball
+      ctx.save();
       ctx.fillStyle = '#ff007f';
+      ctx.shadowBlur = 12;
+      ctx.shadowColor = '#ff007f';
       ctx.beginPath();
       ctx.arc(state.ball.x, state.ball.y, 6, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
 
-      animId = requestAnimationFrame(update);
+      // Draw Particles
+      state.particles.forEach(p => p.draw(ctx));
+
+      animId = requestAnimationFrame(updateLoop);
     };
 
-    update();
+    animId = requestAnimationFrame(updateLoop);
     return () => {
       cancelAnimationFrame(animId);
       canvas.removeEventListener('mousemove', handleMouseMove);
@@ -827,7 +1141,7 @@ export const BreakoutGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 };
 
 // -------------------------------------------------------------
-// 7. PONG (VS COMPUTER)
+// 7. PONG (CYBER PING-PONG)
 // -------------------------------------------------------------
 export const PongGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -836,7 +1150,9 @@ export const PongGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     p1: 150,
     p2: 150,
     ball: { x: 200, y: 200, vx: 4, vy: 2 },
-    score: 0
+    ballTrail: [] as Array<{ x: number; y: number }>,
+    score: 0,
+    particles: [] as NeonParticle[]
   });
 
   useEffect(() => {
@@ -846,6 +1162,7 @@ export const PongGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     if (!ctx) return;
 
     let animId: number;
+    let lastTime = performance.now();
 
     const handleMouseMove = (e: MouseEvent) => {
       if (isPaused) return;
@@ -856,66 +1173,87 @@ export const PongGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 
     canvas.addEventListener('mousemove', handleMouseMove);
 
-    const update = () => {
-      if (isPaused) {
-        animId = requestAnimationFrame(update);
-        return;
-      }
+    const updateLoop = (timestamp: number) => {
+      const delta = timestamp - lastTime;
+      lastTime = timestamp;
+      const dt = Math.min(3, delta / 16.666);
 
-      const state = stateRef.current;
+      if (!isPaused) {
+        const state = stateRef.current;
 
-      // Ball Move
-      state.ball.x += state.ball.vx;
-      state.ball.y += state.ball.vy;
+        // Update particles
+        state.particles.forEach(p => p.update(dt));
+        state.particles = state.particles.filter(p => p.alpha > 0);
 
-      // Wall Bounce y
-      if (state.ball.y < 10 || state.ball.y > canvas.height - 10) {
-        state.ball.vy *= -1;
-        playSelect();
-      }
+        // Store Ball Trail
+        state.ballTrail.push({ x: state.ball.x, y: state.ball.y });
+        if (state.ballTrail.length > 5) state.ballTrail.shift();
 
-      // AI Logic
-      const diff = state.ball.y - (state.p2 + 30);
-      if (diff > 5) state.p2 += 3.5;
-      else if (diff < -5) state.p2 -= 3.5;
-      state.p2 = Math.max(10, Math.min(canvas.height - 70, state.p2));
+        // Ball Move
+        state.ball.x += state.ball.vx * dt;
+        state.ball.y += state.ball.vy * dt;
 
-      // Left paddle collision
-      if (state.ball.x < 30 && state.ball.x > 18 &&
-          state.ball.y > state.p1 && state.ball.y < state.p1 + 60) {
-        state.ball.vx *= -1.05; // speed up slightly
-        state.ball.x = 31;
-        state.score += 5;
-        playSelect();
-      }
+        // Wall Bounce y
+        if (state.ball.y < 10 || state.ball.y > canvas.height - 10) {
+          state.ball.vy *= -1;
+          playSelect();
+        }
 
-      // Right paddle collision
-      if (state.ball.x > canvas.width - 30 && state.ball.x < canvas.width - 18 &&
-          state.ball.y > state.p2 && state.ball.y < state.p2 + 60) {
-        state.ball.vx *= -1.05;
-        state.ball.x = canvas.width - 31;
-        playSelect();
-      }
+        // AI Logic
+        const diff = state.ball.y - (state.p2 + 30);
+        if (diff > 5) state.p2 += 3.5 * dt;
+        else if (diff < -5) state.p2 -= 3.5 * dt;
+        state.p2 = Math.max(10, Math.min(canvas.height - 70, state.p2));
 
-      // Point missed check
-      if (state.ball.x < 0) {
-        playHurt();
-        onGameOver(state.score);
-        return;
-      }
+        // Left paddle collision
+        if (state.ball.x < 30 && state.ball.x > 18 &&
+            state.ball.y > state.p1 && state.ball.y < state.p1 + 60) {
+          state.ball.vx *= -1.05; // speed up slightly
+          state.ball.x = 31;
+          state.score += 5;
+          playSelect();
 
-      if (state.ball.x > canvas.width) {
-        state.ball = { x: 200, y: 200, vx: 4, vy: 2 };
-        state.score += 50; // Win point bonus!
-        playSelect();
+          // Spawn sparks
+          for (let i = 0; i < 6; i++) {
+            state.particles.push(new NeonParticle(state.ball.x, state.ball.y, '#ff007f'));
+          }
+        }
+
+        // Right paddle collision
+        if (state.ball.x > canvas.width - 30 && state.ball.x < canvas.width - 18 &&
+            state.ball.y > state.p2 && state.ball.y < state.p2 + 60) {
+          state.ball.vx *= -1.05;
+          state.ball.x = canvas.width - 31;
+          playSelect();
+
+          // Spawn sparks
+          for (let i = 0; i < 6; i++) {
+            state.particles.push(new NeonParticle(state.ball.x, state.ball.y, '#00f0ff'));
+          }
+        }
+
+        // Point missed check
+        if (state.ball.x < 0) {
+          playHurt();
+          onGameOver(state.score);
+          return;
+        }
+
+        if (state.ball.x > canvas.width) {
+          state.ball = { x: 200, y: 200, vx: 4, vy: 2 };
+          state.score += 50; // Win point bonus!
+          playSelect();
+        }
       }
 
       // Draw
       ctx.fillStyle = '#09090b';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+      const state = stateRef.current;
+
       // Middle Line
-      ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+      ctx.strokeStyle = 'rgba(255,255,255,0.03)';
       ctx.lineWidth = 4;
       ctx.setLineDash([10, 10]);
       ctx.beginPath();
@@ -924,20 +1262,38 @@ export const PongGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
       ctx.setLineDash([]);
 
       // Paddles
+      ctx.save();
       ctx.fillStyle = '#ff007f';
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = '#ff007f';
       ctx.fillRect(20, state.p1, 10, 60);
 
       ctx.fillStyle = '#00f0ff';
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = '#00f0ff';
       ctx.fillRect(canvas.width - 30, state.p2, 10, 60);
+      ctx.restore();
+
+      // Ball Trail
+      state.ballTrail.forEach((pos, i) => {
+        ctx.save();
+        ctx.globalAlpha = (i + 1) / state.ballTrail.length * 0.3;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(pos.x - 4, pos.y - 4, 8, 8);
+        ctx.restore();
+      });
 
       // Ball
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(state.ball.x - 4, state.ball.y - 4, 8, 8);
 
-      animId = requestAnimationFrame(update);
+      // Draw Particles
+      state.particles.forEach(p => p.draw(ctx));
+
+      animId = requestAnimationFrame(updateLoop);
     };
 
-    update();
+    animId = requestAnimationFrame(updateLoop);
     return () => {
       cancelAnimationFrame(animId);
       canvas.removeEventListener('mousemove', handleMouseMove);
@@ -959,7 +1315,10 @@ export const DinoGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     isJumping: false,
     obstacles: [] as Array<{ x: number; w: number; h: number }>,
     score: 0,
-    speed: 4.5
+    speed: 4.5,
+    accumulatedTime: 0,
+    frame: 0,
+    particles: [] as NeonParticle[]
   });
 
   useEffect(() => {
@@ -969,6 +1328,7 @@ export const DinoGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     if (!ctx) return;
 
     let animId: number;
+    let lastTime = performance.now();
 
     const handleJump = () => {
       if (isPaused) return;
@@ -980,60 +1340,79 @@ export const DinoGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
       }
     };
 
-    window.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'ArrowUp') handleJump(); });
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === ' ' || e.key === 'ArrowUp') handleJump();
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
     canvas.addEventListener('mousedown', handleJump);
 
-    const update = () => {
-      if (isPaused) {
-        animId = requestAnimationFrame(update);
-        return;
-      }
+    const updateLoop = (timestamp: number) => {
+      const delta = timestamp - lastTime;
+      lastTime = timestamp;
+      const dt = Math.min(3, delta / 16.666);
 
-      const state = stateRef.current;
+      if (!isPaused) {
+        const state = stateRef.current;
+        state.frame += dt;
 
-      // Gravity and Jump update
-      state.dinoY += state.dinoVy;
-      state.dinoVy += 0.55; // Gravity
-      
-      const ground = canvas.height - 60;
-      if (state.dinoY >= ground) {
-        state.dinoY = ground;
-        state.dinoVy = 0;
-        state.isJumping = false;
-      }
+        // Gravity and Jump update
+        state.dinoY += state.dinoVy * dt;
+        state.dinoVy += 0.55 * dt; // Gravity
+        
+        const ground = canvas.height - 60;
+        if (state.dinoY >= ground) {
+          state.dinoY = ground;
+          state.dinoVy = 0;
+          state.isJumping = false;
+        }
 
-      // Spawn Obstacles
-      if (state.obstacles.length === 0 || state.obstacles[state.obstacles.length - 1].x < canvas.width - 200 - Math.random() * 100) {
-        state.obstacles.push({
-          x: canvas.width,
-          w: Math.random() * 15 + 15,
-          h: Math.random() * 20 + 20
+        // Spawn Obstacles
+        state.accumulatedTime += delta;
+        if (state.accumulatedTime >= 1200 + Math.random() * 800) {
+          state.accumulatedTime = 0;
+          state.obstacles.push({
+            x: canvas.width,
+            w: Math.random() * 15 + 15,
+            h: Math.random() * 20 + 20
+          });
+        }
+
+        // Running dust particles
+        if (!state.isJumping && Math.random() < 0.15) {
+          state.particles.push(new NeonParticle(100, ground, '#555555'));
+        }
+
+        // Update particles
+        state.particles.forEach(p => p.update(dt));
+        state.particles = state.particles.filter(p => p.alpha > 0);
+
+        // Update Obstacles
+        state.obstacles.forEach(o => o.x -= state.speed * dt);
+        state.obstacles = state.obstacles.filter(o => o.x > -50);
+
+        // Collision checks
+        const hit = state.obstacles.some(o => {
+          const dX = o.x < 80 + 20 && o.x + o.w > 80;
+          const dY = state.dinoY + 30 > canvas.height - 60 - o.h; // Dino feet bottom check
+          return dX && dY;
         });
+
+        if (hit) {
+          playHurt();
+          onGameOver(state.score);
+          return;
+        }
+
+        state.score += 1;
+        state.speed += 0.001 * dt; // Accelerate
       }
-
-      // Update Obstacles
-      state.obstacles.forEach(o => o.x -= state.speed);
-      state.obstacles = state.obstacles.filter(o => o.x > -50);
-
-      // Collision checks
-      const hit = state.obstacles.some(o => {
-        const dX = o.x < 80 + 20 && o.x + o.w > 80;
-        const dY = state.dinoY + 30 > canvas.height - 60 - o.h; // Dino feet bottom check
-        return dX && dY;
-      });
-
-      if (hit) {
-        playHurt();
-        onGameOver(state.score);
-        return;
-      }
-
-      state.score += 1;
-      state.speed += 0.001; // Accelerate
 
       // Render
       ctx.fillStyle = '#09090b';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const state = stateRef.current;
 
       // Floor line
       ctx.strokeStyle = '#ffd700';
@@ -1042,23 +1421,50 @@ export const DinoGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
       ctx.moveTo(0, canvas.height - 60); ctx.lineTo(canvas.width, canvas.height - 60);
       ctx.stroke();
 
-      // Dino
+      // Dino with leg-flip animation
+      ctx.save();
       ctx.fillStyle = '#00f0ff';
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = '#00f0ff';
       ctx.fillRect(80, state.dinoY - 30, 20, 30);
+      
+      // Draw running legs
+      ctx.fillStyle = '#ff007f';
+      const legOffset = Math.floor(state.frame / 5) % 2;
+      if (state.isJumping) {
+        ctx.fillRect(82, state.dinoY, 4, 6);
+        ctx.fillRect(94, state.dinoY, 4, 6);
+      } else {
+        if (legOffset === 0) {
+          ctx.fillRect(82, state.dinoY, 4, 6); // leg down
+          ctx.fillRect(92, state.dinoY - 3, 4, 4); // leg up
+        } else {
+          ctx.fillRect(82, state.dinoY - 3, 4, 4); // leg up
+          ctx.fillRect(92, state.dinoY, 4, 6); // leg down
+        }
+      }
+      ctx.restore();
 
       // Obstacles
+      ctx.save();
       ctx.fillStyle = '#ff007f';
+      ctx.shadowBlur = 8;
+      ctx.shadowColor = '#ff007f';
       state.obstacles.forEach(o => {
         ctx.fillRect(o.x, canvas.height - 60 - o.h, o.w, o.h);
       });
+      ctx.restore();
 
-      animId = requestAnimationFrame(update);
+      // Particles
+      state.particles.forEach(p => p.draw(ctx));
+
+      animId = requestAnimationFrame(updateLoop);
     };
 
-    update();
+    animId = requestAnimationFrame(updateLoop);
     return () => {
       cancelAnimationFrame(animId);
-      window.removeEventListener('keydown', handleJump);
+      window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isPaused, onGameOver, playSelect, playHurt]);
 
@@ -1066,7 +1472,7 @@ export const DinoGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 };
 
 // -------------------------------------------------------------
-// 9. 2048
+// 9. MATRIX 2048
 // -------------------------------------------------------------
 export const Game2048: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const [board, setBoard] = useState<number[][]>(() => {
@@ -1117,7 +1523,6 @@ export const Game2048: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
       return rotated;
     };
 
-    // Standardize movements to left shift
     let rotatedCount = 0;
     if (direction === 'up') { rotatedCount = 3; }
     else if (direction === 'right') { rotatedCount = 2; }
@@ -1126,7 +1531,6 @@ export const Game2048: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     let tempBoard = newBoard;
     for (let i = 0; i < rotatedCount; i++) tempBoard = rotate(tempBoard);
 
-    // Left shift slide logic
     for (let r = 0; r < 4; r++) {
       const row = tempBoard[r].filter(val => val !== 0);
       const newRow = Array(4).fill(0);
@@ -1146,7 +1550,6 @@ export const Game2048: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
       tempBoard[r] = newRow;
     }
 
-    // Revert rotation
     for (let i = 0; i < (4 - rotatedCount) % 4; i++) tempBoard = rotate(tempBoard);
 
     if (moved) {
@@ -1202,11 +1605,10 @@ export const Game2048: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 };
 
 // -------------------------------------------------------------
-// 10. TIC TAC TOE
+// 10. NEON GRID-MATCH (TIC TAC TOE)
 // -------------------------------------------------------------
 export const TicTacToeGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const [board, setBoard] = useState<(string | null)[]>(Array(9).fill(null));
-  const [isXNext, setIsXNext] = useState(true);
   const { playSelect, playHurt } = useSound();
 
   const checkWinner = (squares: (string | null)[]) => {
@@ -1288,7 +1690,7 @@ export const TicTacToeGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => 
 };
 
 // -------------------------------------------------------------
-// 11. CHESS
+// 11. GRANDMASTER AI (CHESS)
 // -------------------------------------------------------------
 export const ChessGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const [board, setBoard] = useState<(string | null)[]>(() => [
@@ -1308,7 +1710,6 @@ export const ChessGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     if (isPaused) return;
 
     if (selectedIdx === null) {
-      // Select White piece (Uppercase pieces are white)
       if (board[idx] && board[idx] === board[idx]!.toUpperCase()) {
         setSelectedIdx(idx);
         playSelect();
@@ -1319,7 +1720,6 @@ export const ChessGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
         return;
       }
 
-      // Move piece
       const newBoard = [...board];
       newBoard[idx] = board[selectedIdx];
       newBoard[selectedIdx] = null;
@@ -1327,12 +1727,10 @@ export const ChessGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
       setSelectedIdx(null);
       playSelect();
 
-      // Trigger AI Move
       setTimeout(() => {
         const blackPieces = newBoard.map((p, i) => p && p === p.toLowerCase() ? i : null).filter(p => p !== null) as number[];
         if (blackPieces.length > 0) {
           const randPieceIdx = blackPieces[Math.floor(Math.random() * blackPieces.length)];
-          // Find target spots (simple random move)
           const validMoves: number[] = [];
           for (let i = 0; i < 64; i++) {
             if (!newBoard[i] || newBoard[i] === newBoard[i]!.toUpperCase()) validMoves.push(i);
@@ -1340,13 +1738,9 @@ export const ChessGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
           if (validMoves.length > 0) {
             const destIdx = validMoves[Math.floor(Math.random() * validMoves.length)];
             
-            // Check if king captured
             if (newBoard[destIdx] === 'K') {
               playHurt();
-              onGameOver(50); // Loss score
-            }
-            if (newBoard[randPieceIdx] === 'k') {
-              // black king check?
+              onGameOver(50); // Loss
             }
 
             newBoard[destIdx] = newBoard[randPieceIdx];
@@ -1399,11 +1793,10 @@ export const ChessGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 };
 
 // -------------------------------------------------------------
-// 12. SUDOKU
+// 12. CYBER SUDOKU
 // -------------------------------------------------------------
 export const SudokuGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const [board, setBoard] = useState<number[]>(() => {
-    // Basic pre-defined puzzle with blanks (0)
     return [
       5, 3, 0, 0, 7, 0, 0, 0, 0,
       6, 0, 0, 1, 9, 5, 0, 0, 0,
@@ -1432,7 +1825,6 @@ export const SudokuGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     setBoard(newBoard);
     playSelect();
     
-    // Check solved condition (basic check sum for simplicity)
     const emptyCount = newBoard.filter(v => v === 0).length;
     if (emptyCount === 0) {
       onGameOver(300); // Solved!
@@ -1476,7 +1868,7 @@ export const SudokuGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 };
 
 // -------------------------------------------------------------
-// 13. MINESWEEPER
+// 13. GRID DECRYPTER (MINESWEEPER)
 // -------------------------------------------------------------
 export const MinesweeperGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const size = 8;
@@ -1484,7 +1876,6 @@ export const MinesweeperGame: React.FC<GameProps> = ({ onGameOver, isPaused }) =
   const { playSelect, playExplosion, playHurt } = useSound();
   
   const [grid, setGrid] = useState<Array<{ value: number; revealed: boolean; flagged: boolean }>>(() => {
-    // Generate mines
     const g = Array(size * size).fill(null).map(() => ({ value: 0, revealed: false, flagged: false }));
     let minesPlaced = 0;
     while (minesPlaced < mineCount) {
@@ -1495,7 +1886,6 @@ export const MinesweeperGame: React.FC<GameProps> = ({ onGameOver, isPaused }) =
       }
     }
     
-    // Count neighbor mines
     for (let r = 0; r < size; r++) {
       for (let c = 0; c < size; c++) {
         const idx = r * size + c;
@@ -1520,10 +1910,8 @@ export const MinesweeperGame: React.FC<GameProps> = ({ onGameOver, isPaused }) =
     if (isPaused || grid[idx].revealed || grid[idx].flagged) return;
 
     if (grid[idx].value === -1) {
-      // Exploded!
       playExplosion();
       playHurt();
-      // Reveal all mines
       setGrid(prev => prev.map(c => c.value === -1 ? { ...c, revealed: true } : c));
       setTimeout(() => onGameOver(0), 1000);
       return;
@@ -1553,11 +1941,10 @@ export const MinesweeperGame: React.FC<GameProps> = ({ onGameOver, isPaused }) =
     reveal(idx);
     setGrid(newGrid);
 
-    // Win condition check
     const safeCells = grid.length - mineCount;
     const revealedSafeCount = newGrid.filter(c => c.value !== -1 && c.revealed).length;
     if (revealedSafeCount === safeCells) {
-      onGameOver(250); // Win!
+      onGameOver(250);
     }
   };
 
@@ -1593,36 +1980,31 @@ export const MinesweeperGame: React.FC<GameProps> = ({ onGameOver, isPaused }) =
 };
 
 // -------------------------------------------------------------
-// 14. CONNECT FOUR
+// 14. NEON GRAVITY ROWS (CONNECT FOUR)
 // -------------------------------------------------------------
 export const Connect4Game: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const cols = 7;
   const rows = 6;
   const [board, setBoard] = useState<(string | null)[]>(Array(cols * rows).fill(null));
-  const [isRedNext, setIsRedNext] = useState(true);
   const { playSelect, playHurt } = useSound();
 
   const checkWinner = (grid: (string | null)[]) => {
-    // Check horizontal, vertical, and diagonals
     const checkLine = (a: number, b: number, c: number, d: number) => {
       return grid[a] && grid[a] === grid[b] && grid[a] === grid[c] && grid[a] === grid[d];
     };
     
-    // Horizontal
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols - 3; c++) {
         const start = r * cols + c;
         if (checkLine(start, start + 1, start + 2, start + 3)) return grid[start];
       }
     }
-    // Vertical
     for (let c = 0; c < cols; c++) {
       for (let r = 0; r < rows - 3; r++) {
         const start = r * cols + c;
         if (checkLine(start, start + cols, start + cols * 2, start + cols * 3)) return grid[start];
       }
     }
-    // Diagonals
     for (let r = 0; r < rows - 3; r++) {
       for (let c = 0; c < cols - 3; c++) {
         const start = r * cols + c;
@@ -1641,7 +2023,6 @@ export const Connect4Game: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     playSelect();
 
     const newBoard = [...board];
-    // Find lowest available row in this column
     let targetIdx = -1;
     for (let r = rows - 1; r >= 0; r--) {
       const idx = r * cols + colIdx;
@@ -1651,17 +2032,16 @@ export const Connect4Game: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
       }
     }
 
-    if (targetIdx === -1) return; // Column full
+    if (targetIdx === -1) return;
 
-    newBoard[targetIdx] = 'R'; // Player Red is Pink
+    newBoard[targetIdx] = 'R';
     setBoard(newBoard);
 
     if (checkWinner(newBoard)) {
-      onGameOver(150); // Won!
+      onGameOver(150);
       return;
     }
 
-    // AI Move (Drop yellow/cyan piece)
     setTimeout(() => {
       const validCols = [];
       for (let c = 0; c < cols; c++) {
@@ -1684,7 +2064,7 @@ export const Connect4Game: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 
           if (checkWinner(newBoard)) {
             playHurt();
-            onGameOver(0); // Lost
+            onGameOver(0);
           }
         }
       }
@@ -1715,7 +2095,7 @@ export const Connect4Game: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 };
 
 // -------------------------------------------------------------
-// 15. MEMORY GAME
+// 15. VRAM MATCHER (MEMORY GAME)
 // -------------------------------------------------------------
 export const MemoryGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const icons = ['🕹️', '👾', '🎮', '💾', '💿', '🔌', '📡', '🖥️'];
@@ -1724,7 +2104,6 @@ export const MemoryGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const { playSelect, playExplosion } = useSound();
 
   useEffect(() => {
-    // Generate Shuffled Cards
     const list = [...icons, ...icons]
       .map((icon, idx) => ({ id: idx, icon, flipped: false, matched: false }))
       .sort(() => Math.random() - 0.5);
@@ -1753,7 +2132,7 @@ export const MemoryGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
           playExplosion();
 
           if (newCards.every(c => c.matched)) {
-            onGameOver(200); // Complete
+            onGameOver(200);
           }
         }, 500);
       } else {
@@ -1801,7 +2180,8 @@ export const BrickBreakerGame: React.FC<GameProps> = ({ onGameOver, isPaused }) 
     bricks: [] as Array<{ x: number; y: number; hp: number }>,
     lasers: [] as Array<{ x: number; y: number }>,
     laserCharge: 0,
-    score: 0
+    score: 0,
+    particles: [] as NeonParticle[]
   });
 
   useEffect(() => {
@@ -1811,8 +2191,8 @@ export const BrickBreakerGame: React.FC<GameProps> = ({ onGameOver, isPaused }) 
     if (!ctx) return;
 
     let animId: number;
+    let lastTime = performance.now();
 
-    // Create HP bricks
     for (let r = 0; r < 4; r++) {
       for (let c = 0; c < 8; c++) {
         stateRef.current.bricks.push({ x: 10 + c * 48, y: 40 + r * 20, hp: r === 0 ? 2 : 1 });
@@ -1839,115 +2219,129 @@ export const BrickBreakerGame: React.FC<GameProps> = ({ onGameOver, isPaused }) 
     canvas.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('keydown', handleKeyDown);
 
-    const update = () => {
-      if (isPaused) {
-        animId = requestAnimationFrame(update);
-        return;
-      }
+    const updateLoop = (timestamp: number) => {
+      const delta = timestamp - lastTime;
+      lastTime = timestamp;
+      const dt = Math.min(3, delta / 16.666);
 
-      const state = stateRef.current;
+      if (!isPaused) {
+        const state = stateRef.current;
 
-      // Charge Lasers
-      state.laserCharge = Math.min(100, state.laserCharge + 0.15);
+        state.laserCharge = Math.min(100, state.laserCharge + 0.15 * dt);
 
-      // Move Ball
-      state.ball.x += state.ball.vx;
-      state.ball.y += state.ball.vy;
+        state.particles.forEach(p => p.update(dt));
+        state.particles = state.particles.filter(p => p.alpha > 0);
 
-      if (state.ball.x < 5 || state.ball.x > canvas.width - 5) {
-        state.ball.vx *= -1;
-        playSelect();
-      }
-      if (state.ball.y < 5) {
-        state.ball.vy *= -1;
-        playSelect();
-      }
+        state.ball.x += state.ball.vx * dt;
+        state.ball.y += state.ball.vy * dt;
 
-      // Paddle hit
-      if (state.ball.y >= canvas.height - 35 && state.ball.y <= canvas.height - 25 &&
-          state.ball.x >= state.px && state.ball.x <= state.px + 80) {
-        state.ball.vy *= -1;
-        state.ball.y = canvas.height - 36;
-        playSelect();
-      }
+        if (state.ball.x < 5 || state.ball.x > canvas.width - 5) {
+          state.ball.vx *= -1;
+          playSelect();
+        }
+        if (state.ball.y < 5) {
+          state.ball.vy *= -1;
+          playSelect();
+        }
 
-      // Move Lasers
-      state.lasers.forEach(l => l.y -= 6);
-      state.lasers = state.lasers.filter(l => l.y > 0);
+        if (state.ball.y >= canvas.height - 35 && state.ball.y <= canvas.height - 25 &&
+            state.ball.x >= state.px && state.ball.x <= state.px + 80) {
+          state.ball.vy *= -1;
+          state.ball.y = canvas.height - 36;
+          playSelect();
+        }
 
-      // Laser Collisions
-      state.lasers.forEach((l, lIdx) => {
+        state.lasers.forEach(l => l.y -= 6 * dt);
+        state.lasers = state.lasers.filter(l => l.y > 0);
+
+        state.lasers.forEach((l, lIdx) => {
+          state.bricks.forEach(b => {
+            if (b.hp > 0 && l.x > b.x && l.x < b.x + 44 && l.y > b.y && l.y < b.y + 16) {
+              b.hp--;
+              state.lasers.splice(lIdx, 1);
+              state.score += 15;
+              playExplosion();
+
+              for (let k = 0; k < 6; k++) {
+                state.particles.push(new NeonParticle(l.x, l.y, '#ffd700'));
+              }
+            }
+          });
+        });
+
         state.bricks.forEach(b => {
-          if (b.hp > 0 && l.x > b.x && l.x < b.x + 44 && l.y > b.y && l.y < b.y + 16) {
+          if (b.hp > 0 && state.ball.x > b.x && state.ball.x < b.x + 44 && state.ball.y > b.y && state.ball.y < b.y + 16) {
             b.hp--;
-            state.lasers.splice(lIdx, 1);
-            state.score += 15;
+            state.ball.vy *= -1;
+            state.score += 30;
             playExplosion();
+
+            for (let k = 0; k < 8; k++) {
+              state.particles.push(new NeonParticle(state.ball.x, state.ball.y, '#ff007f'));
+            }
           }
         });
-      });
 
-      // Ball Brick Collision
-      state.bricks.forEach(b => {
-        if (b.hp > 0 && state.ball.x > b.x && state.ball.x < b.x + 44 && state.ball.y > b.y && state.ball.y < b.y + 16) {
-          b.hp--;
-          state.ball.vy *= -1;
-          state.score += 30;
-          playExplosion();
+        if (state.ball.y > canvas.height) {
+          playHurt();
+          onGameOver(state.score);
+          return;
         }
-      });
 
-      // Death check
-      if (state.ball.y > canvas.height) {
-        playHurt();
-        onGameOver(state.score);
-        return;
+        if (state.bricks.every(b => b.hp <= 0)) {
+          onGameOver(state.score + 1500);
+          return;
+        }
       }
 
-      // Win check
-      if (state.bricks.every(b => b.hp <= 0)) {
-        onGameOver(state.score + 1500);
-        return;
-      }
-
-      // Draw
       ctx.fillStyle = '#09090b';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // Bricks
+      const state = stateRef.current;
+
       state.bricks.forEach(b => {
         if (b.hp > 0) {
+          ctx.save();
           ctx.fillStyle = b.hp === 2 ? '#9d4edd' : '#00f0ff';
-          ctx.fillRect(b.x, b.y, 44, 16);
+          ctx.shadowBlur = 8;
+          ctx.shadowColor = b.hp === 2 ? '#9d4edd' : '#00f0ff';
+          ctx.fillRect(b.x + 1, b.y + 1, 42, 14);
+          ctx.restore();
         }
       });
 
-      // Paddle
+      ctx.save();
       ctx.fillStyle = '#ff007f';
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = '#ff007f';
       ctx.fillRect(state.px, canvas.height - 25, 80, 10);
+      ctx.restore();
 
-      // Laser charge bar
       ctx.fillStyle = '#374151';
       ctx.fillRect(10, canvas.height - 10, canvas.width - 20, 4);
       ctx.fillStyle = '#ffd700';
       ctx.fillRect(10, canvas.height - 10, (canvas.width - 20) * (state.laserCharge / 100), 4);
 
-      // Lasers
       ctx.fillStyle = '#ffd700';
       state.lasers.forEach(l => {
         ctx.fillRect(l.x - 1, l.y, 2, 8);
       });
 
-      // Ball
+      ctx.save();
       ctx.fillStyle = '#ffffff';
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = '#ffffff';
       ctx.beginPath();
       ctx.arc(state.ball.x, state.ball.y, 6, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
 
-      animId = requestAnimationFrame(update);
+      state.particles.forEach(p => p.draw(ctx));
+
+      animId = requestAnimationFrame(updateLoop);
     };
 
-    update();
+    animId = requestAnimationFrame(updateLoop);
     return () => {
       cancelAnimationFrame(animId);
       canvas.removeEventListener('mousemove', handleMouseMove);
@@ -1966,10 +2360,11 @@ export const AsteroidsGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => 
   const { playLaser, playExplosion, playHurt } = useSound();
   const stateRef = useRef({
     ship: { x: 200, y: 200, angle: 0, vx: 0, vy: 0 },
-    asteroids: [] as Array<{ x: number; y: number; r: number; vx: number; vy: number }>,
+    asteroids: [] as Array<{ x: number; y: number; r: number; vx: number; vy: number; vertices: Array<{x: number; y: number}> }>,
     lasers: [] as Array<{ x: number; y: number; vx: number; vy: number; life: number }>,
     score: 0,
-    keys: {} as Record<string, boolean>
+    keys: {} as Record<string, boolean>,
+    particles: [] as NeonParticle[]
   });
 
   useEffect(() => {
@@ -1979,22 +2374,36 @@ export const AsteroidsGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => 
     if (!ctx) return;
 
     let animId: number;
+    let lastTime = performance.now();
 
-    // Spawn initial Asteroids
+    const generateAsteroidVertices = (r: number) => {
+      const numPoints = 8 + Math.floor(Math.random() * 5);
+      const vertices = [];
+      for (let i = 0; i < numPoints; i++) {
+        const angle = (i / numPoints) * Math.PI * 2;
+        const radiusNoise = r * (0.85 + Math.random() * 0.3);
+        vertices.push({
+          x: Math.cos(angle) * radiusNoise,
+          y: Math.sin(angle) * radiusNoise
+        });
+      }
+      return vertices;
+    };
+
     for (let i = 0; i < 4; i++) {
       stateRef.current.asteroids.push({
         x: Math.random() * canvas.width,
         y: Math.random() * canvas.height,
         r: 30,
         vx: (Math.random() - 0.5) * 2,
-        vy: (Math.random() - 0.5) * 2
+        vy: (Math.random() - 0.5) * 2,
+        vertices: generateAsteroidVertices(30)
       });
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
       stateRef.current.keys[e.key] = true;
       if (e.key === ' ' && !isPaused) {
-        // shoot laser
         const angle = stateRef.current.ship.angle;
         stateRef.current.lasers.push({
           x: stateRef.current.ship.x + Math.cos(angle) * 12,
@@ -2014,96 +2423,103 @@ export const AsteroidsGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
 
-    const update = () => {
-      if (isPaused) {
-        animId = requestAnimationFrame(update);
-        return;
-      }
+    const updateLoop = (timestamp: number) => {
+      const delta = timestamp - lastTime;
+      lastTime = timestamp;
+      const dt = Math.min(3, delta / 16.666);
 
-      const state = stateRef.current;
-      const { ship, keys, asteroids, lasers } = state;
+      if (!isPaused) {
+        const state = stateRef.current;
+        const { ship, keys, asteroids, lasers } = state;
 
-      // Handle input
-      if (keys['ArrowLeft'] || keys['a']) ship.angle -= 0.08;
-      if (keys['ArrowRight'] || keys['d']) ship.angle += 0.08;
-      if (keys['ArrowUp'] || keys['w']) {
-        ship.vx += Math.cos(ship.angle) * 0.12;
-        ship.vy += Math.sin(ship.angle) * 0.12;
-      }
+        state.particles.forEach(p => p.update(dt));
+        state.particles = state.particles.filter(p => p.alpha > 0);
 
-      // Physics
-      ship.x += ship.vx;
-      ship.y += ship.vy;
-      ship.vx *= 0.99; // drag
-      ship.vy *= 0.99;
+        if (keys['ArrowLeft'] || keys['a']) ship.angle -= 0.08 * dt;
+        if (keys['ArrowRight'] || keys['d']) ship.angle += 0.08 * dt;
+        if (keys['ArrowUp'] || keys['w']) {
+          ship.vx += Math.cos(ship.angle) * 0.12 * dt;
+          ship.vy += Math.sin(ship.angle) * 0.12 * dt;
 
-      // Wrap edges
-      if (ship.x < 0) ship.x = canvas.width;
-      if (ship.x > canvas.width) ship.x = 0;
-      if (ship.y < 0) ship.y = canvas.height;
-      if (ship.y > canvas.height) ship.y = 0;
-
-      // Update Asteroids
-      asteroids.forEach(a => {
-        a.x += a.vx;
-        a.y += a.vy;
-        if (a.x < -a.r) a.x = canvas.width + a.r;
-        if (a.x > canvas.width + a.r) a.x = -a.r;
-        if (a.y < -a.r) a.y = canvas.height + a.r;
-        if (a.y > canvas.height + a.r) a.y = -a.r;
-      });
-
-      // Update Lasers
-      lasers.forEach(l => {
-        l.x += l.vx;
-        l.y += l.vy;
-        l.life--;
-      });
-      state.lasers = lasers.filter(l => l.life > 0);
-
-      // Collisions
-      lasers.forEach((l, lIdx) => {
-        asteroids.forEach((a, aIdx) => {
-          const dist = Math.hypot(l.x - a.x, l.y - a.y);
-          if (dist < a.r) {
-            // hit
-            playExplosion();
-            lasers.splice(lIdx, 1);
-            if (a.r > 15) {
-              // split
-              asteroids.push({ x: a.x, y: a.y, r: a.r / 2, vx: (Math.random() - 0.5) * 3, vy: (Math.random() - 0.5) * 3 });
-              asteroids.push({ x: a.x, y: a.y, r: a.r / 2, vx: (Math.random() - 0.5) * 3, vy: (Math.random() - 0.5) * 3 });
-            }
-            asteroids.splice(aIdx, 1);
-            state.score += 50;
+          // Thruster flames
+          if (Math.random() < 0.3) {
+            state.particles.push(new NeonParticle(ship.x - Math.cos(ship.angle) * 10, ship.y - Math.sin(ship.angle) * 10, '#ffd700'));
           }
+        }
+
+        ship.x += ship.vx * dt;
+        ship.y += ship.vy * dt;
+        ship.vx *= Math.pow(0.99, dt);
+        ship.vy *= Math.pow(0.99, dt);
+
+        if (ship.x < 0) ship.x = canvas.width;
+        if (ship.x > canvas.width) ship.x = 0;
+        if (ship.y < 0) ship.y = canvas.height;
+        if (ship.y > canvas.height) ship.y = 0;
+
+        asteroids.forEach(a => {
+          a.x += a.vx * dt;
+          a.y += a.vy * dt;
+          if (a.x < -a.r) a.x = canvas.width + a.r;
+          if (a.x > canvas.width + a.r) a.x = -a.r;
+          if (a.y < -a.r) a.y = canvas.height + a.r;
+          if (a.y > canvas.height + a.r) a.y = -a.r;
         });
-      });
 
-      // Check crash
-      const crashed = asteroids.some(a => Math.hypot(ship.x - a.x, ship.y - a.y) < a.r + 8);
-      if (crashed) {
-        playHurt();
-        onGameOver(state.score);
-        return;
+        lasers.forEach(l => {
+          l.x += l.vx * dt;
+          l.y += l.vy * dt;
+          l.life -= dt;
+        });
+        state.lasers = lasers.filter(l => l.life > 0);
+
+        lasers.forEach((l, lIdx) => {
+          asteroids.forEach((a, aIdx) => {
+            const dist = Math.hypot(l.x - a.x, l.y - a.y);
+            if (dist < a.r) {
+              playExplosion();
+              
+              for (let k = 0; k < 12; k++) {
+                state.particles.push(new NeonParticle(a.x, a.y, '#ff007f'));
+              }
+
+              lasers.splice(lIdx, 1);
+              if (a.r > 15) {
+                asteroids.push({ x: a.x, y: a.y, r: a.r / 2, vx: (Math.random() - 0.5) * 3, vy: (Math.random() - 0.5) * 3, vertices: generateAsteroidVertices(a.r / 2) });
+                asteroids.push({ x: a.x, y: a.y, r: a.r / 2, vx: (Math.random() - 0.5) * 3, vy: (Math.random() - 0.5) * 3, vertices: generateAsteroidVertices(a.r / 2) });
+              }
+              asteroids.splice(aIdx, 1);
+              state.score += 50;
+            }
+          });
+        });
+
+        const crashed = asteroids.some(a => Math.hypot(ship.x - a.x, ship.y - a.y) < a.r + 8);
+        if (crashed) {
+          playHurt();
+          onGameOver(state.score);
+          return;
+        }
+
+        if (asteroids.length === 0) {
+          onGameOver(state.score + 1000);
+          return;
+        }
       }
 
-      // Win Condition
-      if (asteroids.length === 0) {
-        onGameOver(state.score + 1000);
-        return;
-      }
-
-      // Draw
       ctx.fillStyle = '#09090b';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // Ship
+      const state = stateRef.current;
+
+      // Draw Ship
       ctx.save();
-      ctx.translate(ship.x, ship.y);
-      ctx.rotate(ship.angle);
+      ctx.translate(state.ship.x, state.ship.y);
+      ctx.rotate(state.ship.angle);
       ctx.strokeStyle = '#00f0ff';
-      ctx.lineWidth = 2;
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = '#00f0ff';
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.moveTo(12, 0);
       ctx.lineTo(-8, -8);
@@ -2111,27 +2527,48 @@ export const AsteroidsGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => 
       ctx.lineTo(-8, 8);
       ctx.closePath();
       ctx.stroke();
+
+      // Fire flame if thruster active
+      if (state.keys['ArrowUp'] || state.keys['w']) {
+        ctx.fillStyle = '#ff8c00';
+        ctx.beginPath();
+        ctx.moveTo(-5, -3);
+        ctx.lineTo(-15 - Math.sin(timestamp * 0.05) * 5, 0);
+        ctx.lineTo(-5, 3);
+        ctx.fill();
+      }
       ctx.restore();
 
-      // Asteroids
+      // Draw Vector Asteroids
+      ctx.save();
       ctx.strokeStyle = '#ff007f';
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = '#ff007f';
       ctx.lineWidth = 1.5;
-      asteroids.forEach(a => {
+      state.asteroids.forEach(a => {
         ctx.beginPath();
-        ctx.arc(a.x, a.y, a.r, 0, Math.PI * 2);
+        ctx.moveTo(a.x + a.vertices[0].x, a.y + a.vertices[0].y);
+        for (let i = 1; i < a.vertices.length; i++) {
+          ctx.lineTo(a.x + a.vertices[i].x, a.y + a.vertices[i].y);
+        }
+        ctx.closePath();
         ctx.stroke();
       });
+      ctx.restore();
 
-      // Lasers
+      // Draw Lasers
       ctx.fillStyle = '#ffd700';
-      lasers.forEach(l => {
+      state.lasers.forEach(l => {
         ctx.fillRect(l.x - 1, l.y - 1, 3, 3);
       });
 
-      animId = requestAnimationFrame(update);
+      // Draw Particles
+      state.particles.forEach(p => p.draw(ctx));
+
+      animId = requestAnimationFrame(updateLoop);
     };
 
-    update();
+    animId = requestAnimationFrame(updateLoop);
     return () => {
       cancelAnimationFrame(animId);
       window.removeEventListener('keydown', handleKeyDown);
@@ -2149,7 +2586,7 @@ export const CrossyGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const { playSelect, playHurt } = useSound();
   const stateRef = useRef({
-    px: 4, py: 9, // Grid coords (10x10 grid)
+    px: 4, py: 9,
     cars: [] as Array<{ r: number; x: number; speed: number; w: number; color: string }>,
     score: 0,
     maxRow: 9
@@ -2162,9 +2599,9 @@ export const CrossyGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     if (!ctx) return;
 
     let animId: number;
+    let lastTime = performance.now();
     const size = canvas.width / 10;
 
-    // Define lanes: rows 1 to 8 are traffic lanes
     const colors = ['#ff007f', '#00f0ff', '#9d4edd', '#ffd700'];
     const cars = stateRef.current.cars;
     for (let r = 1; r <= 8; r++) {
@@ -2193,70 +2630,84 @@ export const CrossyGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 
     window.addEventListener('keydown', handleKeyDown);
 
-    const update = () => {
-      if (isPaused) {
-        animId = requestAnimationFrame(update);
-        return;
-      }
+    const updateLoop = (timestamp: number) => {
+      const delta = timestamp - lastTime;
+      lastTime = timestamp;
+      const dt = Math.min(3, delta / 16.666);
 
-      const state = stateRef.current;
+      if (!isPaused) {
+        const state = stateRef.current;
 
-      // Update Cars position
-      state.cars.forEach(c => {
-        c.x += c.speed;
-        if (c.x > canvas.width + 50) c.x = -60;
-        if (c.x < -60) c.x = canvas.width + 50;
+        state.cars.forEach(c => {
+          c.x += c.speed * dt;
+          if (c.x > canvas.width + 50) c.x = -60;
+          if (c.x < -60) c.x = canvas.width + 50;
 
-        // Collision Check (Convert player grid coords to pixels)
-        const pX = state.px * size + size / 2;
-        const pY = state.py * size + size / 2;
+          const pX = state.px * size + size / 2;
+          const pY = state.py * size + size / 2;
+          const cY = c.r * size;
+          const hitX = pX > c.x && pX < c.x + c.w;
+          const hitY = pY > cY && pY < cY + size;
 
-        const cY = c.r * size;
-        const hitX = pX > c.x && pX < c.x + c.w;
-        const hitY = pY > cY && pY < cY + size;
+          if (hitX && hitY) {
+            playHurt();
+            onGameOver(state.score);
+          }
+        });
 
-        if (hitX && hitY) {
-          playHurt();
-          onGameOver(state.score);
+        if (state.py === 0) {
+          onGameOver(state.score + 500);
+          return;
         }
-      });
-
-      // Win level bonus
-      if (state.py === 0) {
-        onGameOver(state.score + 500); // Won Level!
-        return;
       }
 
-      // Render
       ctx.fillStyle = '#09090b';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // Safe Zones (Grid rows 0 and 9)
       ctx.fillStyle = '#111827';
       ctx.fillRect(0, 0, canvas.width, size);
       ctx.fillRect(0, 9 * size, canvas.width, size);
 
-      // Lines
       ctx.strokeStyle = 'rgba(255,255,255,0.02)';
       ctx.lineWidth = 1;
       for (let i = 1; i < 10; i++) {
         ctx.beginPath(); ctx.moveTo(0, i * size); ctx.lineTo(canvas.width, i * size); ctx.stroke();
       }
 
-      // Cars
+      const state = stateRef.current;
+
+      // Draw Cars
       state.cars.forEach(c => {
+        ctx.save();
         ctx.fillStyle = c.color;
+        ctx.shadowBlur = 8;
+        ctx.shadowColor = c.color;
         ctx.fillRect(c.x, c.r * size + 4, c.w, size - 8);
+
+        // Headlights
+        ctx.fillStyle = '#ffffff';
+        if (c.speed > 0) {
+          ctx.fillRect(c.x + c.w - 3, c.r * size + 6, 3, 3);
+          ctx.fillRect(c.x + c.w - 3, c.r * size + size - 9, 3, 3);
+        } else {
+          ctx.fillRect(c.x, c.r * size + 6, 3, 3);
+          ctx.fillRect(c.x, c.r * size + size - 9, 3, 3);
+        }
+        ctx.restore();
       });
 
       // Player
-      ctx.fillStyle = '#39ff14'; // Bright green hacker frog
+      ctx.save();
+      ctx.fillStyle = '#39ff14';
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = '#39ff14';
       ctx.fillRect(state.px * size + 6, state.py * size + 6, size - 12, size - 12);
+      ctx.restore();
 
-      animId = requestAnimationFrame(update);
+      animId = requestAnimationFrame(updateLoop);
     };
 
-    update();
+    animId = requestAnimationFrame(updateLoop);
     return () => {
       cancelAnimationFrame(animId);
       window.removeEventListener('keydown', handleKeyDown);
@@ -2277,7 +2728,9 @@ export const GalagaGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     lasers: [] as Array<{ x: number; y: number }>,
     enemies: [] as Array<{ x: number; y: number; speedY: number; id: number; pathProgress: number; radius: number }>,
     score: 0,
-    frame: 0
+    frame: 0,
+    accumulatedTime: 0,
+    particles: [] as NeonParticle[]
   });
 
   useEffect(() => {
@@ -2287,6 +2740,7 @@ export const GalagaGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
     if (!ctx) return;
 
     let animId: number;
+    let lastTime = performance.now();
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (isPaused) return;
@@ -2302,76 +2756,80 @@ export const GalagaGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 
     window.addEventListener('keydown', handleKeyDown);
 
-    const update = () => {
-      if (isPaused) {
-        animId = requestAnimationFrame(update);
-        return;
-      }
+    const updateLoop = (timestamp: number) => {
+      const delta = timestamp - lastTime;
+      lastTime = timestamp;
+      const dt = Math.min(3, delta / 16.666);
 
-      const state = stateRef.current;
-      state.frame++;
+      if (!isPaused) {
+        const state = stateRef.current;
+        state.frame += dt;
 
-      // Spawning Enemies in loop (weaving entries)
-      if (state.frame % 45 === 0) {
-        state.enemies.push({
-          x: Math.random() * (canvas.width - 40) + 20,
-          y: -20,
-          speedY: Math.random() * 1.5 + 1.2,
-          pathProgress: Math.random() * Math.PI,
-          radius: Math.random() * 15 + 10,
-          id: Date.now()
+        state.particles.forEach(p => p.update(dt));
+        state.particles = state.particles.filter(p => p.alpha > 0);
+
+        state.accumulatedTime += delta;
+        if (state.accumulatedTime >= 800) {
+          state.accumulatedTime = 0;
+          state.enemies.push({
+            x: Math.random() * (canvas.width - 40) + 20,
+            y: -20,
+            speedY: Math.random() * 1.5 + 1.2,
+            pathProgress: Math.random() * Math.PI,
+            radius: Math.random() * 15 + 10,
+            id: Date.now()
+          });
+        }
+
+        state.lasers.forEach(l => l.y -= 6 * dt);
+        state.lasers = state.lasers.filter(l => l.y > 0);
+
+        state.enemies.forEach(e => {
+          e.y += e.speedY * dt;
+          e.x += Math.sin(e.y / 20) * 2 * dt;
+        });
+
+        const crashed = state.enemies.some(e => {
+          return Math.hypot(e.x - state.playerX, e.y - (canvas.height - 25)) < 22;
+        });
+
+        if (crashed) {
+          playHurt();
+          onGameOver(state.score);
+          return;
+        }
+
+        const beforeCount = state.enemies.length;
+        state.enemies = state.enemies.filter(e => e.y < canvas.height);
+        const missedCount = beforeCount - state.enemies.length;
+        if (missedCount > 0) {
+          state.score = Math.max(0, state.score - 5);
+        }
+
+        state.lasers.forEach((l, lIdx) => {
+          state.enemies.forEach((e, eIdx) => {
+            const dist = Math.hypot(l.x - e.x, l.y - e.y);
+            if (dist < 18) {
+              
+              // Sparks
+              for (let k = 0; k < 10; k++) {
+                state.particles.push(new NeonParticle(e.x, e.y, '#ff007f'));
+              }
+
+              state.enemies.splice(eIdx, 1);
+              state.lasers.splice(lIdx, 1);
+              state.score += 35;
+              playExplosion();
+            }
+          });
         });
       }
 
-      // Move Lasers
-      state.lasers.forEach(l => l.y -= 6);
-      state.lasers = state.lasers.filter(l => l.y > 0);
-
-      // Move Enemies (Oscillating sine wave patterns)
-      state.enemies.forEach(e => {
-        e.y += e.speedY;
-        e.x += Math.sin(e.y / 20) * 2; // Sine weave
-      });
-
-      // Crash / Out of bounds check
-      const crashed = state.enemies.some(e => {
-        const hitPlayer = Math.hypot(e.x - state.playerX, e.y - (canvas.height - 25)) < 22;
-        return hitPlayer;
-      });
-
-      if (crashed) {
-        playHurt();
-        onGameOver(state.score);
-        return;
-      }
-
-      // Filter offscreen enemies
-      const beforeCount = state.enemies.length;
-      state.enemies = state.enemies.filter(e => e.y < canvas.height);
-      const missedCount = beforeCount - state.enemies.length;
-      if (missedCount > 0) {
-        // Missed enemies reduce score slightly or damage station
-        state.score = Math.max(0, state.score - 5);
-      }
-
-      // Laser Hits
-      state.lasers.forEach((l, lIdx) => {
-        state.enemies.forEach((e, eIdx) => {
-          const dist = Math.hypot(l.x - e.x, l.y - e.y);
-          if (dist < 15) {
-            state.enemies.splice(eIdx, 1);
-            state.lasers.splice(lIdx, 1);
-            state.score += 35;
-            playExplosion();
-          }
-        });
-      });
-
-      // Draw
       ctx.fillStyle = '#09090b';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // Space stars background (simple parallax simulation)
+      const state = stateRef.current;
+
       ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
       for (let i = 0; i < 15; i++) {
         const sx = (Math.sin(state.frame * 0.005 + i * 200) * 0.5 + 0.5) * canvas.width;
@@ -2379,10 +2837,12 @@ export const GalagaGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
         ctx.fillRect(sx, sy, 2, 2);
       }
 
-      // Ship
+      // Ship thruster fire
       ctx.save();
       ctx.translate(state.playerX, canvas.height - 25);
       ctx.fillStyle = '#00f0ff';
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = '#00f0ff';
       ctx.beginPath();
       ctx.moveTo(0, -12);
       ctx.lineTo(-12, 10);
@@ -2390,11 +2850,22 @@ export const GalagaGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
       ctx.lineTo(12, 10);
       ctx.closePath();
       ctx.fill();
+
+      // thruster flame
+      ctx.fillStyle = '#ffd700';
+      ctx.beginPath();
+      ctx.moveTo(-3, 6);
+      ctx.lineTo(0, 16 + Math.sin(timestamp * 0.06) * 4);
+      ctx.lineTo(3, 6);
+      ctx.fill();
       ctx.restore();
 
       // Enemies
+      ctx.save();
+      ctx.fillStyle = '#ff007f';
+      ctx.shadowBlur = 8;
+      ctx.shadowColor = '#ff007f';
       state.enemies.forEach(e => {
-        ctx.fillStyle = '#ff007f';
         ctx.beginPath();
         ctx.moveTo(e.x, e.y + 10);
         ctx.lineTo(e.x - 10, e.y - 8);
@@ -2402,17 +2873,19 @@ export const GalagaGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
         ctx.closePath();
         ctx.fill();
       });
+      ctx.restore();
 
-      // Lasers
       ctx.fillStyle = '#ffd700';
       state.lasers.forEach(l => {
         ctx.fillRect(l.x - 1, l.y, 2, 6);
       });
 
-      animId = requestAnimationFrame(update);
+      state.particles.forEach(p => p.draw(ctx));
+
+      animId = requestAnimationFrame(updateLoop);
     };
 
-    update();
+    animId = requestAnimationFrame(updateLoop);
     return () => {
       cancelAnimationFrame(animId);
       window.removeEventListener('keydown', handleKeyDown);
@@ -2421,3 +2894,709 @@ export const GalagaGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
 
   return <canvas ref={canvasRef} width={400} height={400} className="w-full h-full max-w-md mx-auto border-2 border-neon-pink rounded-lg bg-black" />;
 };
+
+// -------------------------------------------------------------
+// 20. CYBER RAYCASTER (DOOM CLONE) - 3D RAYCASTING ENGINE
+// -------------------------------------------------------------
+export const DoomGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const { playLaser, playExplosion, playHurt } = useSound();
+  const stateRef = useRef({
+    px: 1.5,
+    py: 1.5,
+    pa: 0.0, // angle
+    score: 0,
+    keys: {} as Record<string, boolean>,
+    particles: [] as NeonParticle[],
+    gunFrame: 0,
+    isShooting: false,
+    enemies: [
+      { x: 4.5, y: 4.5, active: true },
+      { x: 3.5, y: 1.5, active: true },
+      { x: 5.5, y: 6.5, active: true }
+    ]
+  });
+
+  const map = [
+    [1, 1, 1, 1, 1, 1, 1, 1],
+    [1, 0, 0, 0, 0, 0, 0, 1],
+    [1, 0, 1, 1, 0, 1, 0, 1],
+    [1, 0, 1, 0, 0, 1, 0, 1],
+    [1, 0, 0, 0, 0, 0, 0, 1],
+    [1, 0, 1, 0, 1, 1, 0, 1],
+    [1, 0, 0, 0, 0, 0, 0, 1],
+    [1, 1, 1, 1, 1, 1, 1, 1]
+  ];
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let animId: number;
+    let lastTime = performance.now();
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      stateRef.current.keys[e.key] = true;
+      if (e.key === ' ' && !isPaused && !stateRef.current.isShooting) {
+        stateRef.current.isShooting = true;
+        stateRef.current.gunFrame = 0;
+        playLaser();
+        
+        // Shoot check: check if looking at active enemy
+        const state = stateRef.current;
+        state.enemies.forEach(enemy => {
+          if (!enemy.active) return;
+          const dx = enemy.x - state.px;
+          const dy = enemy.y - state.py;
+          const dist = Math.hypot(dx, dy);
+          const angleToEnemy = Math.atan2(dy, dx);
+          
+          let angleDiff = angleToEnemy - state.pa;
+          while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+          while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+
+          if (Math.abs(angleDiff) < 0.25 && dist < 5) {
+            enemy.active = false;
+            state.score += 150;
+            playExplosion();
+            
+            // Spawn explosions
+            for (let i = 0; i < 20; i++) {
+              state.particles.push(new NeonParticle(canvas.width / 2 + (Math.random() - 0.5) * 80, canvas.height / 2, '#ff007f'));
+            }
+          }
+        });
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      stateRef.current.keys[e.key] = false;
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+
+    const updateLoop = (timestamp: number) => {
+      const delta = timestamp - lastTime;
+      lastTime = timestamp;
+      const dt = Math.min(3, delta / 16.666);
+
+      if (!isPaused) {
+        const state = stateRef.current;
+
+        // Gun reload cycle
+        if (state.isShooting) {
+          state.gunFrame += dt * 0.2;
+          if (state.gunFrame >= 3) {
+            state.isShooting = false;
+            state.gunFrame = 0;
+          }
+        }
+
+        // Particle update
+        state.particles.forEach(p => p.update(dt));
+        state.particles = state.particles.filter(p => p.alpha > 0);
+
+        // Controls
+        const speed = 0.04 * dt;
+        const rotSpeed = 0.035 * dt;
+
+        if (state.keys['w'] || state.keys['ArrowUp']) {
+          const nx = state.px + Math.cos(state.pa) * speed;
+          const ny = state.py + Math.sin(state.pa) * speed;
+          if (map[Math.floor(ny)][Math.floor(nx)] === 0) {
+            state.px = nx;
+            state.py = ny;
+          }
+        }
+        if (state.keys['s'] || state.keys['ArrowDown']) {
+          const nx = state.px - Math.cos(state.pa) * speed;
+          const ny = state.py - Math.sin(state.pa) * speed;
+          if (map[Math.floor(ny)][Math.floor(nx)] === 0) {
+            state.px = nx;
+            state.py = ny;
+          }
+        }
+        if (state.keys['a'] || state.keys['ArrowLeft']) {
+          state.pa -= rotSpeed;
+        }
+        if (state.keys['d'] || state.keys['ArrowRight']) {
+          state.pa += rotSpeed;
+        }
+
+        // Win check (if all enemies shot)
+        if (state.enemies.every(e => !e.active)) {
+          onGameOver(state.score + 1000);
+          return;
+        }
+      }
+
+      // Render 3D Raycast walls
+      ctx.fillStyle = '#050508';
+      ctx.fillRect(0, 0, canvas.width, canvas.height/2); // Ceiling
+      ctx.fillStyle = '#0f0f18';
+      ctx.fillRect(0, canvas.height/2, canvas.width, canvas.height/2); // Floor
+
+      const state = stateRef.current;
+      const numRays = 120;
+      const fov = Math.PI / 3;
+      const w = canvas.width / numRays;
+
+      for (let i = 0; i < numRays; i++) {
+        const rayAngle = state.pa - fov/2 + (i / numRays) * fov;
+        let dist = 0;
+        let hitWall = false;
+
+        const sin = Math.sin(rayAngle);
+        const cos = Math.cos(rayAngle);
+
+        while (!hitWall && dist < 12) {
+          dist += 0.05;
+          const rx = state.px + cos * dist;
+          const ry = state.py + sin * dist;
+          if (map[Math.floor(ry)][Math.floor(rx)] === 1) {
+            hitWall = true;
+          }
+        }
+
+        // Correct fish-eye
+        const correctedDist = dist * Math.cos(rayAngle - state.pa);
+        const wallH = Math.min(canvas.height, (canvas.height / correctedDist) * 0.8);
+        const top = (canvas.height - wallH) / 2;
+
+        // Draw vertical columns (Gradient/neon look)
+        ctx.save();
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(0, 240, 255, 0.85)' : 'rgba(157, 78, 221, 0.7)';
+        ctx.fillRect(i * w, top, w + 0.5, wallH);
+        ctx.restore();
+      }
+
+      // Draw Enemies (2D vector sprite rendering)
+      state.enemies.forEach(e => {
+        if (!e.active) return;
+        const dx = e.x - state.px;
+        const dy = e.y - state.py;
+        const dist = Math.hypot(dx, dy);
+        
+        let angleToEnemy = Math.atan2(dy, dx) - state.pa;
+        while (angleToEnemy < -Math.PI) angleToEnemy += Math.PI * 2;
+        while (angleToEnemy > Math.PI) angleToEnemy -= Math.PI * 2;
+
+        if (Math.abs(angleToEnemy) < fov) {
+          const screenX = (canvas.width / 2) + (angleToEnemy / (fov/2)) * (canvas.width / 2);
+          const size = (canvas.height / dist) * 0.6;
+          
+          if (dist > 0.3) {
+            ctx.save();
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = '#ff007f';
+            ctx.fillStyle = '#ff007f';
+            ctx.beginPath();
+            ctx.arc(screenX, canvas.height / 2, size / 2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+        }
+      });
+
+      // Draw Particles
+      state.particles.forEach(p => p.draw(ctx));
+
+      // Draw Gun HUD (Animated plasma gun)
+      ctx.save();
+      const gunX = canvas.width / 2;
+      const gunY = canvas.height - 80;
+      
+      ctx.fillStyle = '#1e1e2d';
+      ctx.fillRect(gunX - 25, gunY, 50, 80); // gun stock
+      ctx.fillStyle = '#00f0ff';
+      ctx.fillRect(gunX - 10, gunY - 20, 20, 40); // gun barrel
+
+      if (state.isShooting) {
+        // animated kickback
+        ctx.translate(0, 10);
+        // muzzle flash
+        ctx.fillStyle = '#ffd700';
+        ctx.shadowBlur = 20;
+        ctx.shadowColor = '#ffd700';
+        ctx.beginPath();
+        ctx.arc(gunX, gunY - 25, 20, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Mini map
+      const mmSize = 8;
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(10, 10, 8 * mmSize, 8 * mmSize);
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          if (map[r][c] === 1) {
+            ctx.fillStyle = '#555';
+            ctx.fillRect(10 + c * mmSize, 10 + r * mmSize, mmSize, mmSize);
+          }
+        }
+      }
+      ctx.fillStyle = '#00f0ff';
+      ctx.beginPath();
+      ctx.arc(10 + state.px * mmSize, 10 + state.py * mmSize, 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      animId = requestAnimationFrame(updateLoop);
+    };
+
+    animId = requestAnimationFrame(updateLoop);
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, [isPaused, onGameOver, playLaser, playExplosion, playHurt]);
+
+  return <canvas ref={canvasRef} width={400} height={300} className="w-full h-full max-w-lg mx-auto border-2 border-neon-blue rounded-lg bg-black" />;
+};
+
+// -------------------------------------------------------------
+// 21. SOLITAIRE 95 (CLASSIC CARD STACKING)
+// -------------------------------------------------------------
+export const SolitaireGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const { playSelect, playExplosion } = useSound();
+
+  const stateRef = useRef({
+    columns: [] as Array<Array<{ val: number; color: 'red' | 'black'; symbol: string; visible: boolean }>>,
+    discard: [] as Array<{ val: number; color: 'red' | 'black'; symbol: string }>,
+    activeCardIdx: -1,
+    score: 0
+  });
+
+  const cardsList: Array<{ val: number; color: 'red' | 'black'; symbol: string }> = [
+    { val: 1, color: 'red', symbol: 'A♥' }, { val: 2, color: 'red', symbol: '2♥' }, { val: 3, color: 'red', symbol: '3♥' }, { val: 4, color: 'red', symbol: '4♥' },
+    { val: 5, color: 'red', symbol: '5♥' }, { val: 6, color: 'red', symbol: '6♥' }, { val: 7, color: 'red', symbol: '7♥' }, { val: 8, color: 'red', symbol: '8♥' },
+    { val: 9, color: 'red', symbol: '9♥' }, { val: 10, color: 'red', symbol: '10♥' }, { val: 11, color: 'red', symbol: 'J♥' }, { val: 12, color: 'red', symbol: 'Q♥' }, { val: 13, color: 'red', symbol: 'K♥' },
+    { val: 1, color: 'black', symbol: 'A♠' }, { val: 2, color: 'black', symbol: '2♠' }, { val: 3, color: 'black', symbol: '3♠' }, { val: 4, color: 'black', symbol: '4♠' },
+    { val: 5, color: 'black', symbol: '5♠' }, { val: 6, color: 'black', symbol: '6♠' }, { val: 7, color: 'black', symbol: '7♠' }, { val: 8, color: 'black', symbol: '8♠' },
+    { val: 9, color: 'black', symbol: '9♠' }, { val: 10, color: 'black', symbol: '10♠' }, { val: 11, color: 'black', symbol: 'J♠' }, { val: 12, color: 'black', symbol: 'Q♠' }, { val: 13, color: 'black', symbol: 'K♠' }
+  ];
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // Initialize layout (4 columns, sorting speed solitaire style)
+    const initCards = [...cardsList].sort(() => Math.random() - 0.5);
+    const cols = [[], [], [], []] as any;
+    for (let i = 0; i < 16; i++) {
+      cols[i % 4].push({
+        ...initCards[i],
+        visible: i >= 12
+      });
+    }
+    stateRef.current.columns = cols;
+    stateRef.current.discard = initCards.slice(16);
+    stateRef.current.activeCardIdx = 0;
+
+    const handleMouseClick = (e: MouseEvent) => {
+      if (isPaused) return;
+      const rect = canvas.getBoundingClientRect();
+      const clickX = e.clientX - rect.left;
+      const clickY = e.clientY - rect.top;
+
+      const state = stateRef.current;
+      const colWidth = canvas.width / 4;
+
+      // Detect click on columns
+      const colIdx = Math.floor(clickX / colWidth);
+      if (colIdx >= 0 && colIdx < 4) {
+        const col = state.columns[colIdx];
+        if (col.length > 0) {
+          const topCard = col[col.length - 1];
+          const activeCard = state.discard[state.activeCardIdx];
+          
+          // Speed rule check: is card value adjacent to discard top card? (+/- 1 difference, wrapping allowed)
+          const valDiff = Math.abs(topCard.val - activeCard.val);
+          if (valDiff === 1 || valDiff === 12) {
+            playSelect();
+            // Move to discard stack
+            state.discard.push(col.pop()!);
+            state.activeCardIdx = state.discard.length - 1;
+            state.score += 50;
+
+            // Make next card in column visible
+            if (col.length > 0) {
+              col[col.length - 1].visible = true;
+            }
+          }
+        }
+      }
+
+      // Win check
+      if (state.columns.every(col => col.length === 0)) {
+        playExplosion();
+        onGameOver(state.score + 1000);
+      }
+    };
+
+    canvas.addEventListener('click', handleMouseClick);
+
+    const draw = () => {
+      ctx.fillStyle = '#02231c'; // Classic green velvet look
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const state = stateRef.current;
+      const colWidth = canvas.width / 4;
+      const cardW = 60;
+      const cardH = 85;
+
+      // Draw columns cards
+      state.columns.forEach((col, idx) => {
+        const startX = idx * colWidth + (colWidth - cardW) / 2;
+        col.forEach((card, cIdx) => {
+          const startY = 40 + cIdx * 20;
+          ctx.save();
+          if (card.visible) {
+            ctx.fillStyle = '#ffffff';
+            ctx.strokeStyle = card.color === 'red' ? '#ff007f' : '#00f0ff';
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = ctx.strokeStyle;
+            ctx.lineWidth = 2.5;
+
+            // Card body
+            ctx.beginPath();
+            ctx.roundRect(startX, startY, cardW, cardH, 8);
+            ctx.fill();
+            ctx.stroke();
+
+            // Card Text
+            ctx.fillStyle = card.color === 'red' ? '#ff007f' : '#09090b';
+            ctx.font = 'bold 16px monospace';
+            ctx.fillText(card.symbol, startX + 12, startY + 45);
+          } else {
+            // Card Back (Cyber pattern)
+            ctx.fillStyle = '#1e1e2d';
+            ctx.strokeStyle = '#64748b';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.roundRect(startX, startY, cardW, cardH, 8);
+            ctx.fill();
+            ctx.stroke();
+          }
+          ctx.restore();
+        });
+      });
+
+      // Draw active discard deck
+      if (state.discard.length > 0) {
+        const activeCard = state.discard[state.activeCardIdx];
+        const deckX = (canvas.width - cardW) / 2;
+        const deckY = canvas.height - 110;
+
+        ctx.save();
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#ffd700'; // active gold glow
+        ctx.shadowBlur = 12;
+        ctx.shadowColor = '#ffd700';
+        ctx.lineWidth = 3;
+
+        ctx.beginPath();
+        ctx.roundRect(deckX, deckY, cardW, cardH, 8);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = activeCard.color === 'red' ? '#ff007f' : '#09090b';
+        ctx.font = 'bold 16px monospace';
+        ctx.fillText(activeCard.symbol, deckX + 12, deckY + 45);
+        ctx.restore();
+      }
+
+      requestAnimationFrame(draw);
+    };
+
+    let animId = requestAnimationFrame(draw);
+    return () => {
+      cancelAnimationFrame(animId);
+      canvas.removeEventListener('click', handleMouseClick);
+    };
+  }, [isPaused, onGameOver, playSelect, playExplosion]);
+
+  return <canvas ref={canvasRef} width={400} height={400} className="w-full h-full aspect-square max-w-sm mx-auto border-2 border-neon-blue rounded-lg bg-black cursor-pointer" />;
+};
+
+// -------------------------------------------------------------
+// 22. CYBER FIGHTER (2D STREET BRAWLER)
+// -------------------------------------------------------------
+export const FighterGame: React.FC<GameProps> = ({ onGameOver, isPaused }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const { playLaser, playExplosion, playHurt } = useSound();
+  const stateRef = useRef({
+    p1: { x: 80, y: 0, vy: 0, hp: 100, animState: 'idle' as 'idle' | 'punch' | 'kick' },
+    p2: { x: 280, y: 0, vy: 0, hp: 100, animState: 'idle' as 'idle' | 'punch' | 'kick' },
+    keys: {} as Record<string, boolean>,
+    score: 0,
+    particles: [] as NeonParticle[],
+    animTimer: 0,
+    aiTimer: 0
+  });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let animId: number;
+    let lastTime = performance.now();
+    const ground = canvas.height - 40;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      stateRef.current.keys[e.key] = true;
+      const state = stateRef.current;
+      
+      // Punch input
+      if (e.key === 'f' && !isPaused && state.p1.animState === 'idle') {
+        state.p1.animState = 'punch';
+        state.animTimer = 0;
+        playLaser();
+
+        // Hitbox detection
+        if (Math.abs(state.p1.x - state.p2.x) < 55 && state.p1.y === state.p2.y) {
+          state.p2.hp = Math.max(0, state.p2.hp - 8);
+          state.score += 80;
+          playExplosion();
+          for (let i = 0; i < 10; i++) {
+            state.particles.push(new NeonParticle(state.p2.x, ground - 35, '#ff007f'));
+          }
+        }
+      }
+
+      // Kick input
+      if (e.key === 'g' && !isPaused && state.p1.animState === 'idle') {
+        state.p1.animState = 'kick';
+        state.animTimer = 0;
+        playLaser();
+
+        if (Math.abs(state.p1.x - state.p2.x) < 65 && state.p1.y === state.p2.y) {
+          state.p2.hp = Math.max(0, state.p2.hp - 12);
+          state.score += 120;
+          playExplosion();
+          for (let i = 0; i < 12; i++) {
+            state.particles.push(new NeonParticle(state.p2.x, ground - 20, '#00f0ff'));
+          }
+        }
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      stateRef.current.keys[e.key] = false;
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+
+    const updateLoop = (timestamp: number) => {
+      const delta = timestamp - lastTime;
+      lastTime = timestamp;
+      const dt = Math.min(3, delta / 16.666);
+
+      if (!isPaused) {
+        const state = stateRef.current;
+
+        // Update particles
+        state.particles.forEach(p => p.update(dt));
+        state.particles = state.particles.filter(p => p.alpha > 0);
+
+        // Player anim reset timers
+        if (state.p1.animState !== 'idle') {
+          state.animTimer += delta;
+          if (state.animTimer >= 200) {
+            state.p1.animState = 'idle';
+          }
+        }
+        if (state.p2.animState !== 'idle') {
+          state.animTimer += delta;
+          if (state.animTimer >= 200) {
+            state.p2.animState = 'idle';
+          }
+        }
+
+        // P1 movement/gravity
+        state.p1.y += state.p1.vy * dt;
+        state.p1.vy += 0.5 * dt; // gravity
+        if (state.p1.y >= 0) {
+          state.p1.y = 0;
+          state.p1.vy = 0;
+        }
+
+        if (state.keys['d']) state.p1.x = Math.min(canvas.width - 20, state.p1.x + 3 * dt);
+        if (state.keys['a']) state.p1.x = Math.max(20, state.p1.x - 3 * dt);
+        if (state.keys['w'] && state.p1.y === 0) {
+          state.p1.vy = -10;
+        }
+
+        // AI Logic (P2 opponent)
+        state.p2.y += state.p2.vy * dt;
+        state.p2.vy += 0.5 * dt;
+        if (state.p2.y >= 0) {
+          state.p2.y = 0;
+          state.p2.vy = 0;
+        }
+
+        const dx = state.p1.x - state.p2.x;
+        // Follow player
+        if (Math.abs(dx) > 50) {
+          state.p2.x += Math.sign(dx) * 1.8 * dt;
+        } else {
+          // Attack cycle
+          state.aiTimer += delta;
+          if (state.aiTimer >= 800) {
+            state.aiTimer = 0;
+            state.p2.animState = Math.random() < 0.5 ? 'punch' : 'kick';
+            playLaser();
+
+            if (state.p1.y === state.p2.y) {
+              state.p1.hp = Math.max(0, state.p1.hp - (state.p2.animState === 'punch' ? 6 : 10));
+              playHurt();
+              for (let i = 0; i < 8; i++) {
+                state.particles.push(new NeonParticle(state.p1.x, ground - 30, '#ffd700'));
+              }
+            }
+          }
+        }
+
+        // Game Over Conditions
+        if (state.p1.hp <= 0) {
+          onGameOver(state.score);
+          return;
+        }
+        if (state.p2.hp <= 0) {
+          onGameOver(state.score + 1000); // Win bonus
+          return;
+        }
+      }
+
+      // Draw
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const state = stateRef.current;
+
+      // Floor line
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(0, ground); ctx.lineTo(canvas.width, ground); ctx.stroke();
+
+      // Draw Health Bars
+      ctx.fillStyle = 'rgba(255,255,255,0.05)';
+      ctx.fillRect(20, 20, 150, 16);
+      ctx.fillRect(canvas.width - 170, 20, 150, 16);
+
+      ctx.fillStyle = '#00f0ff';
+      ctx.fillRect(20, 20, 150 * (state.p1.hp / 100), 16); // P1 HP
+      ctx.fillStyle = '#ff007f';
+      ctx.fillRect(canvas.width - 170 + (150 - 150 * (state.p2.hp / 100)), 20, 150 * (state.p2.hp / 100), 16); // P2 HP
+
+      // Draw P1 (Cyan humanoid wireframe)
+      ctx.save();
+      ctx.strokeStyle = '#00f0ff';
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = '#00f0ff';
+      ctx.lineWidth = 2.5;
+
+      const p1y = ground + state.p1.y;
+      ctx.beginPath();
+      ctx.arc(state.p1.x, p1y - 50, 6, 0, Math.PI * 2); // Head
+      ctx.moveTo(state.p1.x, p1y - 44);
+      ctx.lineTo(state.p1.x, p1y - 20); // Spine
+      
+      // Arms (with animations)
+      if (state.p1.animState === 'punch') {
+        ctx.moveTo(state.p1.x, p1y - 38);
+        ctx.lineTo(state.p1.x + 22, p1y - 38); // Punch extension
+      } else {
+        ctx.moveTo(state.p1.x, p1y - 38);
+        ctx.lineTo(state.p1.x - 10, p1y - 28);
+        ctx.moveTo(state.p1.x, p1y - 38);
+        ctx.lineTo(state.p1.x + 10, p1y - 28);
+      }
+
+      // Legs
+      if (state.p1.animState === 'kick') {
+        ctx.moveTo(state.p1.x, p1y - 20);
+        ctx.lineTo(state.p1.x + 25, p1y - 15); // Kick leg
+      } else {
+        ctx.moveTo(state.p1.x, p1y - 20);
+        ctx.lineTo(state.p1.x - 10, p1y);
+        ctx.moveTo(state.p1.x, p1y - 20);
+        ctx.lineTo(state.p1.x + 10, p1y);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // Draw P2 Opponent (Pink humanoid wireframe)
+      ctx.save();
+      ctx.strokeStyle = '#ff007f';
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = '#ff007f';
+      ctx.lineWidth = 2.5;
+
+      const p2y = ground + state.p2.y;
+      ctx.beginPath();
+      ctx.arc(state.p2.x, p2y - 50, 6, 0, Math.PI * 2); // Head
+      ctx.moveTo(state.p2.x, p2y - 44);
+      ctx.lineTo(state.p2.x, p2y - 20);
+      
+      // Arms
+      if (state.p2.animState === 'punch') {
+        ctx.moveTo(state.p2.x, p2y - 38);
+        ctx.lineTo(state.p2.x - 22, p2y - 38); // Punch left
+      } else {
+        ctx.moveTo(state.p2.x, p2y - 38);
+        ctx.lineTo(state.p2.x - 10, p2y - 28);
+        ctx.moveTo(state.p2.x, p2y - 38);
+        ctx.lineTo(state.p2.x + 10, p2y - 28);
+      }
+
+      // Legs
+      if (state.p2.animState === 'kick') {
+        ctx.moveTo(state.p2.x, p2y - 20);
+        ctx.lineTo(state.p2.x - 25, p2y - 15);
+      } else {
+        ctx.moveTo(state.p2.x, p2y - 20);
+        ctx.lineTo(state.p2.x - 10, p2y);
+        ctx.moveTo(state.p2.x, p2y - 20);
+        ctx.lineTo(state.p2.x + 10, p2y);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // Particles
+      state.particles.forEach(p => p.draw(ctx));
+
+      animId = requestAnimationFrame(updateLoop);
+    };
+
+    animId = requestAnimationFrame(updateLoop);
+    return () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, [isPaused, onGameOver, playLaser, playExplosion, playHurt]);
+
+  return <canvas ref={canvasRef} width={400} height={300} className="w-full h-full max-w-lg mx-auto border-2 border-neon-pink rounded-lg bg-black" />;
+};
+
+const SHAPES = [
+  [[1, 1, 1, 1]],
+  [[1, 1, 1], [0, 1, 0]],
+  [[1, 1, 1], [1, 0, 0]],
+  [[1, 1, 1], [0, 0, 1]],
+  [[1, 1], [1, 1]],
+  [[1, 1, 0], [0, 1, 1]],
+  [[0, 1, 1], [1, 1, 0]]
+];
+const SHAPE_COLORS = ['#00f0ff', '#ff007f', '#9d4edd', '#ffd700', '#39ff14', '#ff8c00', '#ff0055'];

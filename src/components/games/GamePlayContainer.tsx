@@ -13,7 +13,8 @@ import {
   SnakeGame, FlappyGame, TetrisGame, PacmanGame, SpaceInvadersGame,
   BreakoutGame, PongGame, DinoGame, Game2048, TicTacToeGame,
   ChessGame, SudokuGame, MinesweeperGame, Connect4Game, MemoryGame,
-  BrickBreakerGame, AsteroidsGame, CrossyGame, GalagaGame
+  BrickBreakerGame, AsteroidsGame, CrossyGame, GalagaGame,
+  DoomGame, SolitaireGame, FighterGame
 } from './AllGames';
 
 interface GamePlayContainerProps {
@@ -155,6 +156,9 @@ export default function GamePlayContainer({ gameId }: GamePlayContainerProps) {
       case 'asteroids': return <AsteroidsGame {...props} />;
       case 'crossy': return <CrossyGame {...props} />;
       case 'galaga': return <GalagaGame {...props} />;
+      case 'doom': return <DoomGame {...props} />;
+      case 'solitaire': return <SolitaireGame {...props} />;
+      case 'fighter': return <FighterGame {...props} />;
       default: return <div className="text-center p-12 text-zinc-500 font-mono">EMULATOR NOT BOOTED</div>;
     }
   };
